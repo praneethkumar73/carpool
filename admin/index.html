@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RideFlow India — Operations & Trust Admin Console</title>
+  <style>
+    :root { --navy: #0F294A; --teal: #0D9488; --bg: #F6F8FB; --border: #E4E7EC; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; background: var(--bg); color: #101828; }
+    header { background: var(--navy); color: #fff; padding: 16px 28px; display: flex; justify-content: space-between; align-items: center; }
+    .container { max-width: 1240px; margin: 24px auto; padding: 0 20px; }
+    .card { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 20px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .kpi { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
+    .kpi h4 { margin: 0 0 6px; font-size: 13px; color: #667085; }
+    .kpi .val { font-size: 26px; font-weight: 800; color: var(--navy); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--border); }
+    th { background: #F9FAFB; font-weight: 700; }
+    button { background: var(--navy); color: #fff; border: none; padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+    button.approve { background: var(--teal); }
+    button.danger { background: #F04438; }
+    input { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; width: 260px; margin-right: 8px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>RideFlow India</strong> • Admin & Compliance Console</div>
+    <div id="adminSession">Not signed in</div>
+  </header>
+
+  <div class="container">
+    <div id="loginBox" class="card">
+      <h3>Admin Sign In (Requires Firebase Custom Claim <code>admin: true</code>)</h3>
+      <p style="color:#475467;font-size:14px;">Replace <code>firebaseConfig</code> below with your Firebase Web App credentials before hosting on Firebase Hosting.</p>
+      <input id="email" type="email" placeholder="admin@rideflow.in" />
+      <input id="password" type="password" placeholder="Password" />
+      <button onclick="adminLogin()">Sign In</button>
+      <p id="authError" style="color:#F04438;font-size:13px;"></p>
+    </div>
+
+    <div id="dashboard" class="hidden">
+      <div class="grid">
+        <div class="kpi"><h4>Total Users</h4><div class="val" id="kpiUsers">0</div></div>
+        <div class="kpi"><h4>Published Rides</h4><div class="val" id="kpiRides">0</div></div>
+        <div class="kpi"><h4>Total Bookings</h4><div class="val" id="kpiBookings">0</div></div>
+        <div class="kpi"><h4>Pending KYC Reviews</h4><div class="val" id="kpiKyc">0</div></div>
+        <div class="kpi"><h4>Open Safety Reports</h4><div class="val" id="kpiReports">0</div></div>
+      </div>
+
+      <div class="card">
+        <h3>Pending KYC & Driving Licence Verifications</h3>
+        <table>
+          <thead><tr><th>User ID</th><th>Document Type</th><th>Masked ID</th><th>Storage Path</th><th>Actions</th></tr></thead>
+          <tbody id="kycTable"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h3>Recent Bookings & Payment Reconciliation (INR)</h3>
+        <table>
+          <thead><tr><th>Booking ID</th><th>Route</th><th>Passenger</th><th>Amount</th><th>Status</th><th>Payment</th></tr></thead>
+          <tbody id="bookingsTable"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h3>Open Safety Reports</h3>
+        <table>
+          <thead><tr><th>Target Type</th><th>Target ID</th><th>Reason</th><th>Details</th><th>Status</th></tr></thead>
+          <tbody id="reportsTable"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js';
+    import { getAuth, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
+    import { getFirestore, collection, getDocs, query, where, orderBy, limit } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
+    import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-functions.js';
+
+    // Configure with your Firebase project's web app config
+    const firebaseConfig = {
+      apiKey: "REPLACE_WITH_FIREBASE_WEB_API_KEY",
+      authDomain: "REPLACE_WITH_PROJECT_ID.firebaseapp.com",
+      projectId: "REPLACE_WITH_PROJECT_ID",
+      storageBucket: "REPLACE_WITH_PROJECT_ID.appspot.com",
+      appId: "REPLACE_WITH_APP_ID"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const functions = getFunctions(app);
+
+    window.adminLogin = async () => {
+      const email = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+      const errEl = document.getElementById('authError');
+      errEl.textContent = '';
+      try {
+        const cred = await signInWithEmailAndPassword(auth, email, password);
+        const tokenRes = await cred.user.getIdTokenResult(true);
+        if (tokenRes.claims.admin !== true) {
+          await signOut(auth);
+          errEl.textContent = 'Access denied: this account does not have server-verified admin claims.';
+          return;
+        }
+        document.getElementById('loginBox').classList.add('hidden');
+        document.getElementById('dashboard').classList.remove('hidden');
+        document.getElementById('adminSession').innerHTML = `${cred.user.email} <button onclick="location.reload()">Logout</button>`;
+        await loadAdminData();
+      } catch (e) {
+        errEl.textContent = e.message;
+      }
+    };
+
+    window.reviewKyc = async (requestId, decision) => {
+      const fn = httpsCallable(functions, 'adminReviewVerification');
+      await fn({ requestId, decision, notes: decision === 'verified' ? 'Approved by admin' : 'Document unclear' });
+      await loadAdminData();
+    };
+
+    async function loadAdminData() {
+      const [usersSnap, ridesSnap, bookingsSnap, kycSnap, reportsSnap] = await Promise.all([
+        getDocs(collection(db, 'users')),
+        getDocs(collection(db, 'rides')),
+        getDocs(query(collection(db, 'bookings'), orderBy('createdAt', 'desc'), limit(25))),
+        getDocs(query(collection(db, 'verificationRequests'), where('status', '==', 'pending'))),
+        getDocs(query(collection(db, 'reports'), where('status', '==', 'open'))),
+      ]);
+
+      document.getElementById('kpiUsers').textContent = usersSnap.size;
+      document.getElementById('kpiRides').textContent = ridesSnap.size;
+      document.getElementById('kpiBookings').textContent = bookingsSnap.size;
+      document.getElementById('kpiKyc').textContent = kycSnap.size;
+      document.getElementById('kpiReports').textContent = reportsSnap.size;
+
+      document.getElementById('kycTable').innerHTML = kycSnap.docs.map(d => {
+        const x = d.data();
+        return `<tr>
+          <td>${x.userId}</td><td>${x.docType}</td><td>${x.documentNumberMasked || '-'}</td><td>${x.storagePath}</td>
+          <td>
+            <button class="approve" onclick="reviewKyc('${d.id}','verified')">Approve</button>
+            <button class="danger" onclick="reviewKyc('${d.id}','rejected')">Reject</button>
+          </td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="5">No pending verification requests.</td></tr>';
+
+      document.getElementById('bookingsTable').innerHTML = bookingsSnap.docs.map(d => {
+        const b = d.data();
+        return `<tr><td>${d.id.slice(0,8)}</td><td>${b.fromCity} → ${b.toCity}</td><td>${b.passengerName}</td><td>₹${b.totalAmount}</td><td>${b.status}</td><td>${b.paymentStatus}</td></tr>`;
+      }).join('');
+
+      document.getElementById('reportsTable').innerHTML = reportsSnap.docs.map(d => {
+        const r = d.data();
+        return `<tr><td>${r.targetType}</td><td>${r.targetId}</td><td>${r.reason}</td><td>${r.details}</td><td>${r.status}</td></tr>`;
+      }).join('') || '<tr><td colspan="5">No open safety reports.</td></tr>';
+    }
+  </script>
+</body>
+</html>

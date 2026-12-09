@@ -1,0 +1,8 @@
+RideFlow Complete Flutter + Firebase Source Delivery (Phases 1–10)
+- Modular Clean Architecture under lib/ (Riverpod + GoRouter + Material 3)
+- Complete Auth (Email, Google, +91 Phone OTP, Email Verification, Reset Password, Account Deletion)
+- Live Firestore Ride Search (intermediate stops, composite filters, sorting, Ride Alerts)
+- Multi-step Publish Ride Wizard with Google Places, Directions & Vehicle Management
+- Trusted Cloud Functions (`functions/src/index.ts`): Atomic seat reservation transactions (prevents last-seat overbooking), Razorpay Order creation, HMAC-SHA256 verification, Webhook handler, Refund policy engine, Scheduled booking expiry, Two-way verified reviews, Admin KYC endpoints
+- Production `firestore.rules`, `storage.rules`, `firestore.indexes.json`, and `admin/index.html`
+- Note: Local sandbox environment does not have Flutter/Node binaries installed; run `flutter pub get && flutter test` and `cd functions && npm install && npm run build` on your Windows workstation.
