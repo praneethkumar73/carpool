@@ -5,6 +5,7 @@ import '../../core/models/rideflow_models.dart';
 import '../../core/state/rideflow_controller.dart';
 import '../../core/theme/rideflow_theme.dart';
 import '../../core/theme/rideflow_widgets.dart';
+import '../../services/whatsapp_helper.dart';
 
 /// Screen 60: Safety Centre
 class SafetyCentreScreen extends ConsumerStatefulWidget {
@@ -91,6 +92,15 @@ class _SafetyCentreScreenState extends ConsumerState<SafetyCentreScreen> {
             title: 'Report User / Ride',
             subtitle: 'Confidential Trust & Safety review desk',
             onTap: () => context.push('/report'),
+          ),
+          _SafetyTile(
+            icon: Icons.support_agent_rounded,
+            tint: RideFlowColors.emerald,
+            title: 'WhatsApp Support & Admin Help',
+            subtitle: 'Direct chat with RideFlow Support (+91 96323 61900)',
+            onTap: () => WhatsAppHelper.openSupportChat(
+              message: 'Hi RideFlow Support, I need safety/trip assistance.',
+            ),
           ),
           _SafetyTile(
             icon: Icons.gpp_good_outlined,
@@ -352,6 +362,31 @@ class _HelpCentreFaqScreenState extends ConsumerState<HelpCentreFaqScreen> {
             placeholder: 'Search help articles...',
             leadingIcon: Icons.search,
             onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 12),
+          RideFlowCard(
+            color: RideFlowColors.emeraldTint,
+            borderColor: RideFlowColors.emerald,
+            onTap: () => WhatsAppHelper.openSupportChat(),
+            child: const Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: RideFlowColors.emerald,
+                  child: Icon(Icons.support_agent_rounded, color: Colors.white),
+                ),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Chat with Support / Admin on WhatsApp', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: RideFlowColors.deepNavy)),
+                      Text('Instant help on +91 96323 61900 via wa.me', style: TextStyle(fontSize: 12, color: RideFlowColors.textSecondary)),
+                    ],
+                  ),
+                ),
+                Icon(Icons.open_in_new_rounded, color: RideFlowColors.emerald, size: 18),
+              ],
+            ),
           ),
           const SizedBox(height: 14),
           ...filtered.map((faq) {

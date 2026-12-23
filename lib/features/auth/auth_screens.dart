@@ -207,14 +207,30 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   UserRole _selectedRole = UserRole.passenger;
   bool _obscure = true;
   bool _loading = false;
+  String? _authError;
 
   Future<void> _signIn() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _authError = null;
+    });
     final ctrl = ref.read(rideFlowProvider);
-    await ctrl.signInWithEmail(_emailCtrl.text, _passwordCtrl.text, role: _selectedRole);
-    if (!mounted) return;
-    setState(() => _loading = false);
-    context.go(ctrl.routeForRole(_selectedRole));
+    try {
+      await ctrl.signInWithEmail(_emailCtrl.text, _passwordCtrl.text, role: _selectedRole);
+      if (!mounted) return;
+      setState(() => _loading = false);
+      context.go(ctrl.routeForRole(ctrl.activeRole));
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e.toString().replaceFirst('Bad state: ', '');
+      setState(() {
+        _loading = false;
+        _authError = msg;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: RideFlowColors.dangerRed),
+      );
+    }
   }
 
   @override
@@ -279,6 +295,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   onPressed: () => setState(() => _obscure = !_obscure),
                 ),
               ),
+              if (_authError != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: RideFlowColors.dangerRedTint,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: RideFlowColors.dangerRed),
+                  ),
+                  child: Text(_authError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                ),
+              ],
               const SizedBox(height: 22),
               RideFlowPrimaryButton(
                 text: _loading ? 'Signing In...' : 'Sign In',
@@ -408,6 +437,8 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   String? _aadhaarFrontPath;
   String? _aadhaarBackPath;
   String? _pubIdError;
+  String? _submitError;
+  bool _submitting = false;
   UserRole _selectedRole = UserRole.passenger;
   bool _agreed = true;
 
@@ -564,49 +595,99 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
             top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-              child: RideFlowPrimaryButton(
-                text: 'Sign Up',
-                style: RideFlowButtonStyle.royalBlue,
-                onPressed: _agreed
-                    ? () async {
-                        final ctrl = ref.read(rideFlowProvider);
-                        if (_selectedRole == UserRole.driver) {
-                          final pub = ctrl.findPublisherById(_pubIdCtrl.text);
-                          if (pub == null) {
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_submitError != null) ...[
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: RideFlowColors.dangerRedTint,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: RideFlowColors.dangerRed),
+                      ),
+                      child: Text(
+                        _submitError!,
+                        style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                  RideFlowPrimaryButton(
+                    text: _submitting ? 'Syncing to Google Drive...' : 'Sign Up',
+                    style: RideFlowButtonStyle.royalBlue,
+                    onPressed: _agreed && !_submitting
+                        ? () async {
+                            final ctrl = ref.read(rideFlowProvider);
+                            if (_firstCtrl.text.trim().isEmpty || _emailCtrl.text.trim().isEmpty) {
+                              setState(() => _submitError = 'Please enter your First Name and Email.');
+                              return;
+                            }
+                            if (_passCtrl.text.trim().length < 6) {
+                              setState(() => _submitError = 'Password must be at least 6 characters.');
+                              return;
+                            }
+                            if (_selectedRole == UserRole.driver) {
+                              final pub = ctrl.findPublisherById(_pubIdCtrl.text);
+                              if (pub == null) {
+                                setState(() {
+                                  _pubIdError = 'Invalid Publisher ID. Ask your Publisher for their unique Publisher ID.';
+                                });
+                                return;
+                              }
+                              if ((_dlFrontPath ?? '').isEmpty ||
+                                  (_dlBackPath ?? '').isEmpty ||
+                                  (_aadhaarFrontPath ?? '').isEmpty ||
+                                  (_aadhaarBackPath ?? '').isEmpty) {
+                                setState(() {
+                                  _pubIdError = 'Please upload all 4 KYC photos: Driving Licence (Front & Back) and Aadhaar Card (Front & Back).';
+                                });
+                                return;
+                              }
+                            }
                             setState(() {
-                              _pubIdError = 'Invalid Publisher ID. Ask your Publisher for their unique Publisher ID.';
+                              _submitting = true;
+                              _submitError = null;
                             });
-                            return;
+                            try {
+                              await ctrl.registerUser(
+                                firstName: _firstCtrl.text,
+                                lastName: _lastCtrl.text,
+                                email: _emailCtrl.text,
+                                phone: _phoneCtrl.text,
+                                city: _cityCtrl.text,
+                                password: _passCtrl.text,
+                                role: _selectedRole,
+                                publisherId: _selectedRole == UserRole.driver ? _pubIdCtrl.text : null,
+                                licenseNumber: _selectedRole == UserRole.driver ? _dlCtrl.text : null,
+                                aadhaarNumber: _selectedRole == UserRole.driver ? _aadhaarCtrl.text : null,
+                                dlFrontImage: _selectedRole == UserRole.driver ? _dlFrontPath : null,
+                                dlBackImage: _selectedRole == UserRole.driver ? _dlBackPath : null,
+                                aadhaarFrontImage: _selectedRole == UserRole.driver ? _aadhaarFrontPath : null,
+                                aadhaarBackImage: _selectedRole == UserRole.driver ? _aadhaarBackPath : null,
+                              );
+                              if (!mounted) return;
+                              setState(() => _submitting = false);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Account registered & synced to encrypted rideflow.rfdb!')),
+                              );
+                              context.push('/otp');
+                            } catch (e) {
+                              if (!mounted) return;
+                              final msg = e.toString().replaceFirst('Bad state: ', '');
+                              setState(() {
+                                _submitting = false;
+                                _submitError = msg;
+                              });
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(msg), backgroundColor: RideFlowColors.dangerRed),
+                              );
+                            }
                           }
-                          if ((_dlFrontPath ?? '').isEmpty ||
-                              (_dlBackPath ?? '').isEmpty ||
-                              (_aadhaarFrontPath ?? '').isEmpty ||
-                              (_aadhaarBackPath ?? '').isEmpty) {
-                            setState(() {
-                              _pubIdError = 'Please upload all 4 KYC photos: Driving Licence (Front & Back) and Aadhaar Card (Front & Back).';
-                            });
-                            return;
-                          }
-                        }
-                        await ctrl.registerUser(
-                          firstName: _firstCtrl.text,
-                          lastName: _lastCtrl.text,
-                          email: _emailCtrl.text,
-                          phone: _phoneCtrl.text,
-                          city: _cityCtrl.text,
-                          password: _passCtrl.text,
-                          role: _selectedRole,
-                          publisherId: _selectedRole == UserRole.driver ? _pubIdCtrl.text : null,
-                          licenseNumber: _selectedRole == UserRole.driver ? _dlCtrl.text : null,
-                          aadhaarNumber: _selectedRole == UserRole.driver ? _aadhaarCtrl.text : null,
-                          dlFrontImage: _selectedRole == UserRole.driver ? _dlFrontPath : null,
-                          dlBackImage: _selectedRole == UserRole.driver ? _dlBackPath : null,
-                          aadhaarFrontImage: _selectedRole == UserRole.driver ? _aadhaarFrontPath : null,
-                          aadhaarBackImage: _selectedRole == UserRole.driver ? _aadhaarBackPath : null,
-                        );
-                        if (context.mounted) context.push('/otp');
-                      }
-                    : null,
+                        : null,
+                  ),
+                ],
               ),
             ),
           ),

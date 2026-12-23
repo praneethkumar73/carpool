@@ -8,6 +8,7 @@ import '../../core/state/rideflow_controller.dart';
 import '../../core/theme/rideflow_theme.dart';
 import '../../core/theme/rideflow_visuals.dart';
 import '../../core/theme/rideflow_widgets.dart';
+import '../../services/whatsapp_helper.dart';
 import '../search/search_screens_part1.dart';
 import 'kyc_upload_widget.dart';
 
@@ -1072,7 +1073,16 @@ class PassengerListScreen extends ConsumerWidget {
                               context.push('/chat/${th.id}');
                             },
                           ),
-                          IconButton(icon: const Icon(Icons.phone_outlined, color: RideFlowColors.royalBlue), onPressed: () {}),
+                          IconButton(
+                            tooltip: 'WhatsApp Passenger',
+                            icon: const Icon(Icons.mark_chat_unread_outlined, color: RideFlowColors.emerald),
+                            onPressed: () async {
+                              await WhatsAppHelper.openChat(
+                                phone: bk.passengerPhone.trim().isNotEmpty ? bk.passengerPhone : WhatsAppHelper.supportPhone,
+                                message: 'Hi ${bk.passengerName}, updating you on your RideFlow trip (${bk.ride.origin.city} -> ${bk.ride.destination.city}). Please keep your 4-digit Boarding OTP ready at pickup.',
+                              );
+                            },
+                          ),
                         ],
                       ),
                     ),
@@ -1373,6 +1383,18 @@ class ActiveTripMapScreen extends ConsumerWidget {
                               ),
                             ],
                           ),
+                        ),
+                        IconButton(
+                          tooltip: 'WhatsApp Driver',
+                          icon: const Icon(Icons.mark_chat_unread_outlined, color: RideFlowColors.emerald),
+                          onPressed: () async {
+                            await WhatsAppHelper.openChat(
+                              phone: ride.driver.phone.trim().isNotEmpty ? ride.driver.phone : WhatsAppHelper.supportPhone,
+                              message: isPassenger
+                                  ? 'Hi ${ride.driver.fullName}, I am tracking our RideFlow ride (${ride.origin.city} -> ${ride.destination.city}).${myBooking != null ? " My Boarding OTP is ${myBooking.boardingOtp}." : ""}'
+                                  : 'RideFlow trip update (${ride.origin.city} -> ${ride.destination.city}): ${ride.driverPhase.label}.',
+                            );
+                          },
                         ),
                         IconButton(
                           tooltip: 'Masked Chat',

@@ -7,6 +7,7 @@ import '../../core/state/rideflow_controller.dart';
 import '../../core/theme/rideflow_theme.dart';
 import '../../core/theme/rideflow_visuals.dart';
 import '../../core/theme/rideflow_widgets.dart';
+import '../../services/whatsapp_helper.dart';
 import 'kyc_upload_widget.dart';
 
 /// Dedicated Driver Role Portal (Section 3.2):
@@ -1045,7 +1046,17 @@ class _DriverTripManifestScreenState extends ConsumerState<DriverTripManifestScr
                                         onPressed: () => _showOtpDialog(ctrl, bk),
                                       ),
                               ),
-                              const SizedBox(width: 8),
+                              const SizedBox(width: 4),
+                              IconButton(
+                                tooltip: 'WhatsApp Passenger (Arrival / OTP)',
+                                icon: const Icon(Icons.mark_chat_unread_outlined, color: RideFlowColors.emerald),
+                                onPressed: () async {
+                                  await WhatsAppHelper.openChat(
+                                    phone: bk.passengerPhone.trim().isNotEmpty ? bk.passengerPhone : WhatsAppHelper.supportPhone,
+                                    message: 'Hi ${bk.passengerName}, I am your RideFlow driver for ${ride.origin.city} -> ${ride.destination.city} (${ride.vehicle.displayName} • ${ride.vehicle.licensePlate}). I have arrived at ${ride.origin.name}. Please share your 4-digit Boarding OTP to check in!',
+                                  );
+                                },
+                              ),
                               IconButton(
                                 icon: const Icon(Icons.chat_bubble_outline, color: RideFlowColors.royalBlue),
                                 onPressed: () {

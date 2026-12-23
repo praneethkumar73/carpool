@@ -8,6 +8,7 @@ import '../../core/state/rideflow_controller.dart';
 import '../../core/theme/rideflow_theme.dart';
 import '../../core/theme/rideflow_visuals.dart';
 import '../../core/theme/rideflow_widgets.dart';
+import '../../services/whatsapp_helper.dart';
 
 /// Screen 37: Publish Ride Step 1 (Route with Live Indian Location Autofill + GPS Current Location)
 class PublishRideStep1Screen extends ConsumerStatefulWidget {
@@ -838,10 +839,18 @@ class _RidePublishedSuccessScreenState extends ConsumerState<RidePublishedSucces
                   SizedBox(
                     width: 220,
                     child: RideFlowPrimaryButton(
-                      text: _copied ? 'Trip Link Shared!' : 'Share Trip Link',
+                      text: _copied ? 'Ride Shared!' : 'Share Ride on WhatsApp',
                       icon: Icons.share,
                       style: RideFlowButtonStyle.royalBlue,
-                      onPressed: () => setState(() => _copied = true),
+                      onPressed: () async {
+                        final ctrl = ref.read(rideFlowProvider);
+                        final r = ctrl.rides.firstOrNull;
+                        final msg = r != null
+                            ? 'RideFlow Carpool: ${r.origin.city} -> ${r.destination.city} on ${r.departureDate} at ${r.departureTime} • ${InrFormatter.formatWhole(r.pricePerSeat)}/seat • ${r.availableSeats} seats left (${r.vehicle.displayName}). Book on RideFlow!'
+                            : 'Check out my published carpool ride on RideFlow!';
+                        await WhatsAppHelper.shareText(msg);
+                        if (mounted) setState(() => _copied = true);
+                      },
                     ),
                   ),
                 ],

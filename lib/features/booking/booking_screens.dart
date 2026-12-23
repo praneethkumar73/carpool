@@ -8,6 +8,7 @@ import '../../core/services/fare_calculator.dart';
 import '../../core/state/rideflow_controller.dart';
 import '../../core/theme/rideflow_theme.dart';
 import '../../core/theme/rideflow_widgets.dart';
+import '../../services/whatsapp_helper.dart';
 
 /// Screen 25: Booking Request Form
 class BookingRequestFormScreen extends ConsumerStatefulWidget {
@@ -274,10 +275,38 @@ class _BookingConfirmedScreenState extends ConsumerState<BookingConfirmedScreen>
                     ),
                   ),
                   const SizedBox(height: 12),
-                  RideFlowOutlinedButton(
-                    text: _shared ? 'Trip Link Copied!' : 'Share Trip',
-                    icon: Icons.share_outlined,
-                    onPressed: () => setState(() => _shared = true),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: RideFlowOutlinedButton(
+                          text: _shared ? 'Shared!' : 'Share Ride',
+                          icon: Icons.share_outlined,
+                          onPressed: () async {
+                            final msg = bk != null
+                                ? 'RideFlow Trip: ${bk.ride.origin.city} -> ${bk.ride.destination.city} on ${bk.ride.departureDate} at ${bk.ride.departureTime} with ${bk.ride.driver.fullName} (${bk.ride.vehicle.displayName} • ${bk.ride.vehicle.licensePlate}). Pass: ${bk.passCode}.'
+                                : 'Join my carpool trip on RideFlow!';
+                            await WhatsAppHelper.shareText(msg);
+                            if (mounted) setState(() => _shared = true);
+                          },
+                        ),
+                      ),
+                      if (bk != null && bk.ride.driver.phone.trim().isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: RideFlowPrimaryButton(
+                            text: 'WhatsApp Driver',
+                            icon: Icons.chat_outlined,
+                            style: RideFlowButtonStyle.emerald,
+                            onPressed: () async {
+                              await WhatsAppHelper.openChat(
+                                phone: bk.ride.driver.phone,
+                                message: 'Hi ${bk.ride.driver.fullName}, I booked ${bk.seatIds.length} seat(s) on your RideFlow trip (${bk.ride.origin.city} -> ${bk.ride.destination.city}, ${bk.ride.departureTime}). Pickup note: ${bk.pickupNote.isEmpty ? bk.ride.origin.name : bk.pickupNote}. My Boarding OTP is ${bk.boardingOtp}.',
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ],
               ),
@@ -1198,6 +1227,23 @@ class _TripListTab extends ConsumerWidget {
                         icon: Icons.navigation_outlined,
                         style: RideFlowButtonStyle.royalBlue,
                         onPressed: () => context.push('/driver/active-trip/${bk.rideId}'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: RideFlowOutlinedButton(
+                        text: 'WhatsApp',
+                        icon: Icons.chat_outlined,
+                        textColor: RideFlowColors.emerald,
+                        onPressed: () async {
+                          final driverPhone = bk.ride.driver.phone.trim().isNotEmpty
+                              ? bk.ride.driver.phone
+                              : WhatsAppHelper.supportPhone;
+                          await WhatsAppHelper.openChat(
+                            phone: driverPhone,
+                            message: 'Hi ${bk.ride.driver.fullName}, checking in for our RideFlow trip (${bk.ride.origin.city} -> ${bk.ride.destination.city}, ${bk.ride.departureTime}). My 4-digit Boarding OTP is ${bk.boardingOtp}.',
+                          );
+                        },
                       ),
                     ),
                     const SizedBox(width: 8),

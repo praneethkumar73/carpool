@@ -15,12 +15,6 @@ class RideFlowController extends ChangeNotifier {
   final RfdbBackendService rfdb = RfdbBackendService();
   final LocationService locationService = LocationService();
 
-  /// Manually refreshes `rideflow.rfdb` from Google Drive (bypasses in-memory cache).
-  Future<void> refreshFromDrive() async {
-    await rfdb.refreshFromDrive();
-    notifyListeners();
-  }
-
   bool hasCompletedOnboarding = false;
   bool isAuthenticated = false;
   UserRole activeRole = UserRole.passenger;
@@ -68,9 +62,70 @@ class RideFlowController extends ChangeNotifier {
   bool simulatePaymentFailure = false;
   bool liveLocationShared = true;
 
+  String? lastSyncError;
+
   RideFlowController() {
     _initEmptyState();
     _loadSession();
+  }
+
+  /// Hydrates core records (publishers, managed accounts, drivers, vehicles) from `rideflow.rfdb` on Google Drive.
+  Future<void> refreshFromDrive() async {
+    try {
+      lastSyncError = null;
+      final snap = await rfdb.refreshFromDrive();
+      if (snap != null) {
+        _applyDatabaseSnapshot(snap.database);
+      }
+      notifyListeners();
+    } catch (e) {
+      lastSyncError = 'Drive sync failed: $e';
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  void _applyDatabaseSnapshot(dynamic db) {
+    // Hydrate Publishers so Driver direct sign-up can validate Publisher IDs from rideflow.rfdb
+    final loadedPublishers = <PublisherAccount>[];
+    for (final p in db.publishers) {
+      final pid = (p['publisherId'] ?? '').toString();
+      if (pid.isEmpty) continue;
+      loadedPublishers.add(PublisherAccount(
+        publisherId: pid,
+        companyName: (p['companyName'] ?? 'Fleet $pid').toString(),
+        ownerName: (p['ownerName'] ?? '').toString(),
+        city: (p['city'] ?? '').toString(),
+        phone: (p['phone'] ?? '').toString(),
+      ));
+    }
+    if (loadedPublishers.isNotEmpty) {
+      publishers = loadedPublishers;
+      if (activePublisherId.isEmpty) activePublisherId = loadedPublishers.first.publisherId;
+    }
+
+    // Hydrate Managed Accounts from `users`
+    for (final u in db.users) {
+      final uid = (u['userId'] ?? '').toString();
+      if (uid.isEmpty) continue;
+      final roleName = (u['role'] ?? 'passenger').toString();
+      final role = UserRole.values.where((r) => r.name == roleName).firstOrNull ?? UserRole.passenger;
+      _registerManagedAccount(ManagedAccount(
+        accountId: uid,
+        name: (u['fullName'] ?? 'Member').toString(),
+        email: (u['email'] ?? '').toString(),
+        role: role,
+        isSuspended: u['isActive'] == false,
+      ));
+    }
+  }
+
+  void _trackBgSync(Future<void> future) {
+    future.catchError((Object e) {
+      lastSyncError = e.toString();
+      debugPrint('[RFDB] Background sync error: $e');
+      notifyListeners();
+    });
   }
 
   Future<void> _loadSession() async {
@@ -84,6 +139,9 @@ class RideFlowController extends ChangeNotifier {
       }
       notifyListeners();
     } catch (_) {}
+    if (rfdb.isDriveConnected) {
+      _trackBgSync(refreshFromDrive());
+    }
   }
 
   Future<void> _saveSession() async {
@@ -108,7 +166,7 @@ class RideFlowController extends ChangeNotifier {
     activeRole = role;
     currentUser = currentUser.copyWith(role: role);
     await _saveSession();
-    rfdb.syncUserProfile(currentUser);
+    _trackBgSync(rfdb.syncUserProfile(currentUser));
     notifyListeners();
   }
 
@@ -262,7 +320,7 @@ class RideFlowController extends ChangeNotifier {
     isAuthenticated = true;
     hasCompletedOnboarding = true;
     await _saveSession();
-    rfdb.syncUserProfile(currentUser);
+    _trackBgSync(rfdb.syncUserProfile(currentUser));
     notifyListeners();
   }
 
@@ -279,7 +337,7 @@ class RideFlowController extends ChangeNotifier {
     isAuthenticated = true;
     hasCompletedOnboarding = true;
     await _saveSession();
-    rfdb.syncUserProfile(currentUser);
+    _trackBgSync(rfdb.syncUserProfile(currentUser));
     notifyListeners();
   }
 
@@ -310,7 +368,7 @@ class RideFlowController extends ChangeNotifier {
       city: city.trim().isNotEmpty ? city.trim() : currentUser.city,
       role: role,
     );
-    await rfdb.registerWithEmail(
+    final regRes = await rfdb.registerWithEmail(
       userId: currentUser.id,
       fullName: currentUser.fullName,
       email: currentUser.email,
@@ -319,6 +377,15 @@ class RideFlowController extends ChangeNotifier {
       password: password,
       role: role,
     );
+    if (!regRes.ok) {
+      lastSyncError = regRes.error;
+      notifyListeners();
+      throw StateError(regRes.error ?? 'Registration sync to rideflow.rfdb failed.');
+    }
+    if (regRes.userId != null && regRes.userId!.isNotEmpty) {
+      currentUser = currentUser.copyWith(id: regRes.userId);
+    }
+    lastSyncError = null;
     _registerManagedAccount(ManagedAccount(
       accountId: currentUser.id,
       name: currentUser.fullName.isNotEmpty ? currentUser.fullName : 'RideFlow User',
@@ -379,7 +446,7 @@ class RideFlowController extends ChangeNotifier {
         selfieStatus: VerificationStatus.verified,
       ),
     );
-    rfdb.syncUserProfile(currentUser);
+    _trackBgSync(rfdb.syncUserProfile(currentUser));
     notifyListeners();
   }
 
@@ -427,7 +494,7 @@ class RideFlowController extends ChangeNotifier {
       return d;
     }).toList();
     if (updated != null) {
-      rfdb.syncDriverRecord(updated!);
+      _trackBgSync(rfdb.syncDriverRecord(updated!));
     }
     notifyListeners();
   }
@@ -492,7 +559,7 @@ class RideFlowController extends ChangeNotifier {
       email: '${id}@rideflow.in',
       role: UserRole.driver,
     ));
-    rfdb.syncDriverRecord(record);
+    _trackBgSync(rfdb.syncDriverRecord(record));
     notifications = [
       AppNotification(
         id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
@@ -578,7 +645,7 @@ class RideFlowController extends ChangeNotifier {
           clearRejection: true,
           isShiftActive: false,
         );
-        rfdb.syncDriverRecord(updated);
+        _trackBgSync(rfdb.syncDriverRecord(updated));
         return updated;
       }
       return d;
@@ -590,7 +657,7 @@ class RideFlowController extends ChangeNotifier {
     rides = rides.map((r) {
       if (r.id == rideId) {
         final updated = r.copyWith(status: RideStatus.published, clearRejection: true, driverPhase: DriverTripPhase.assigned);
-        rfdb.syncPublishedRide(updated);
+        _trackBgSync(rfdb.syncPublishedRide(updated));
         return updated;
       }
       return r;
@@ -612,7 +679,7 @@ class RideFlowController extends ChangeNotifier {
     rides = rides.map((r) {
       if (r.id == rideId) {
         final updated = r.copyWith(status: RideStatus.draft, driverRejectionReason: reason);
-        rfdb.syncPublishedRide(updated);
+        _trackBgSync(rfdb.syncPublishedRide(updated));
         return updated;
       }
       return r;
@@ -639,7 +706,7 @@ class RideFlowController extends ChangeNotifier {
           _ => r.status,
         };
         final updated = r.copyWith(driverPhase: phase, status: newStatus);
-        rfdb.syncPublishedRide(updated);
+        _trackBgSync(rfdb.syncPublishedRide(updated));
         return updated;
       }
       return r;
@@ -662,7 +729,7 @@ class RideFlowController extends ChangeNotifier {
               completedTrips: d.completedTrips + 1,
               totalEarningsInr: d.totalEarningsInr + net,
             );
-            rfdb.syncDriverRecord(updatedDrv);
+            _trackBgSync(rfdb.syncDriverRecord(updatedDrv));
             return updatedDrv;
           }
           return d;
@@ -678,7 +745,7 @@ class RideFlowController extends ChangeNotifier {
     bookings = bookings.map((b) {
       if (b.id == bookingId) {
         final checked = b.copyWith(status: BookingStatus.checkedIn);
-        rfdb.syncBooking(checked);
+        _trackBgSync(rfdb.syncBooking(checked));
         return checked;
       }
       return b;
@@ -705,7 +772,7 @@ class RideFlowController extends ChangeNotifier {
       createdAt: 'Just now',
     );
     safetyReports = [report, ...safetyReports];
-    rfdb.syncSafetyReport(report);
+    _trackBgSync(rfdb.syncSafetyReport(report));
     notifications = [
       AppNotification(
         id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
@@ -746,7 +813,7 @@ class RideFlowController extends ChangeNotifier {
       email: currentUser.email.isNotEmpty ? currentUser.email : '${newPubId.toLowerCase()}@rideflow.in',
       role: UserRole.publisher,
     ));
-    rfdb.syncPublisherAccount(acc);
+    _trackBgSync(rfdb.syncPublisherAccount(acc));
     notifyListeners();
     return acc;
   }
@@ -811,7 +878,7 @@ class RideFlowController extends ChangeNotifier {
           status: RideStatus.awaitingDriver,
           clearRejection: true,
         );
-        rfdb.syncPublishedRide(updated);
+        _trackBgSync(rfdb.syncPublishedRide(updated));
         return updated;
       }
       return r;
@@ -848,7 +915,7 @@ class RideFlowController extends ChangeNotifier {
       pucExpiry: pucExpiry.trim().isEmpty ? '2027-06-30' : pucExpiry.trim(),
     );
     vehicles = [added, ...vehicles];
-    rfdb.syncVehicle(added);
+    _trackBgSync(rfdb.syncVehicle(added));
     notifyListeners();
   }
 
@@ -868,7 +935,7 @@ class RideFlowController extends ChangeNotifier {
           approvalStatus: VehicleApprovalStatus.pendingApproval,
           clearRejection: true,
         );
-        rfdb.syncVehicle(updated);
+        _trackBgSync(rfdb.syncVehicle(updated));
         return updated;
       }
       return v;
@@ -953,7 +1020,7 @@ class RideFlowController extends ChangeNotifier {
       activeRidesCount: driverEarnings.activeRidesCount + 1,
       upcomingRidesCount: driverEarnings.upcomingRidesCount + 1,
     );
-    rfdb.syncPublishedRide(newRide);
+    _trackBgSync(rfdb.syncPublishedRide(newRide));
     notifyListeners();
     return newRide;
   }
@@ -993,14 +1060,14 @@ class RideFlowController extends ChangeNotifier {
       timestamp: 'Just now',
     );
     adminAuditLogs = [log, ...adminAuditLogs];
-    rfdb.syncAdminAuditLog(log);
+    _trackBgSync(rfdb.syncAdminAuditLog(log));
   }
 
   void adminApproveDriver(String driverId) {
     drivers = drivers.map((d) {
       if (d.driverId == driverId) {
         final u = d.copyWith(approvalStatus: DriverApprovalStatus.approved, clearRejection: true);
-        rfdb.syncDriverRecord(u);
+        _trackBgSync(rfdb.syncDriverRecord(u));
         return u;
       }
       return d;
@@ -1023,7 +1090,7 @@ class RideFlowController extends ChangeNotifier {
     drivers = drivers.map((d) {
       if (d.driverId == driverId) {
         final u = d.copyWith(approvalStatus: DriverApprovalStatus.rejected, rejectionReason: reason, isShiftActive: false);
-        rfdb.syncDriverRecord(u);
+        _trackBgSync(rfdb.syncDriverRecord(u));
         return u;
       }
       return d;
@@ -1046,7 +1113,7 @@ class RideFlowController extends ChangeNotifier {
     drivers = drivers.map((d) {
       if (d.driverId == driverId) {
         final u = d.copyWith(approvalStatus: DriverApprovalStatus.suspended, rejectionReason: reason, isShiftActive: false);
-        rfdb.syncDriverRecord(u);
+        _trackBgSync(rfdb.syncDriverRecord(u));
         return u;
       }
       return d;
@@ -1059,7 +1126,7 @@ class RideFlowController extends ChangeNotifier {
     vehicles = vehicles.map((v) {
       if (v.id == vehicleId) {
         final u = v.copyWith(approvalStatus: VehicleApprovalStatus.approved, clearRejection: true);
-        rfdb.syncVehicle(u);
+        _trackBgSync(rfdb.syncVehicle(u));
         return u;
       }
       return v;
@@ -1082,7 +1149,7 @@ class RideFlowController extends ChangeNotifier {
     vehicles = vehicles.map((v) {
       if (v.id == vehicleId) {
         final u = v.copyWith(approvalStatus: VehicleApprovalStatus.rejected, rejectionReason: reason);
-        rfdb.syncVehicle(u);
+        _trackBgSync(rfdb.syncVehicle(u));
         return u;
       }
       return v;
@@ -1143,7 +1210,7 @@ class RideFlowController extends ChangeNotifier {
     safetyReports = safetyReports.map((r) {
       if (r.id == reportId) {
         final u = r.copyWith(status: IncidentStatus.resolved);
-        rfdb.syncSafetyReport(u);
+        _trackBgSync(rfdb.syncSafetyReport(u));
         return u;
       }
       return r;
@@ -1365,7 +1432,7 @@ class RideFlowController extends ChangeNotifier {
     );
     bookings = [booking, ...bookings];
     activeBooking = booking;
-    rfdb.syncBooking(booking);
+    _trackBgSync(rfdb.syncBooking(booking));
     notifyListeners();
     return booking;
   }
@@ -1434,7 +1501,7 @@ class RideFlowController extends ChangeNotifier {
       type: TransactionType.payment,
     );
     transactions = [txn, ...transactions];
-    rfdb.syncPayment(txn);
+    _trackBgSync(rfdb.syncPayment(txn));
     notifyListeners();
     return true;
   }
@@ -1485,7 +1552,7 @@ class RideFlowController extends ChangeNotifier {
       type: TransactionType.refund,
     );
     transactions = [txn, ...transactions];
-    rfdb.syncPayment(txn, refundAmount: calc.refundAmount, refundStatus: 'REFUND_PROCESSING');
+    _trackBgSync(rfdb.syncPayment(txn, refundAmount: calc.refundAmount, refundStatus: 'REFUND_PROCESSING'));
     notifyListeners();
     return detail;
   }
@@ -1647,7 +1714,7 @@ class RideFlowController extends ChangeNotifier {
       createdAt: 'Just now',
     );
     safetyReports = [sosReport, ...safetyReports];
-    rfdb.syncSafetyReport(sosReport);
+    _trackBgSync(rfdb.syncSafetyReport(sosReport));
     notifications = [
       AppNotification(
         id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
@@ -1679,7 +1746,7 @@ class RideFlowController extends ChangeNotifier {
       createdAt: _todayLabel(),
     );
     safetyReports = [report, ...safetyReports];
-    rfdb.syncSafetyReport(report);
+    _trackBgSync(rfdb.syncSafetyReport(report));
     notifyListeners();
   }
 }

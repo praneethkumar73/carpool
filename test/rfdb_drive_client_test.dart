@@ -3,9 +3,12 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:carpool/core/models/rideflow_models.dart';
+import 'package:carpool/core/services/rfdb_backend_service.dart';
 import 'package:carpool/core/storage/rfdb_crypto.dart';
 import 'package:carpool/core/storage/rfdb_database.dart';
 import 'package:carpool/core/storage/rfdb_drive_client.dart';
+import 'package:carpool/services/whatsapp_helper.dart';
 
 void main() {
   group('RfdbCrypto (RFDB1 AES-256-GCM) & PasswordHasher', () {
@@ -176,6 +179,48 @@ void main() {
       expect(savedDocs['doc_license_drv_1.enc'], isNotNull);
       final decryptedBytes = await client.getEncryptedDocument(fileName: storedName);
       expect(decryptedBytes, equals(dlBytes));
+    });
+
+    test('RfdbBackendService surfaces Drive sync errors visibly on registration (no silent fallback)', () async {
+      final key = RfdbCrypto.generateRandomKeyBase64();
+      final failingHttp = MockClient((_) async => http.Response('{"ok":false,"error":"Unauthorized"}', 200));
+      final client = RfdbDriveClient(
+        config: RfdbConfig(
+          webAppUrl: 'https://script.google.com/macros/s/test/exec',
+          encryptionKey: key,
+          appSecret: 'wrong-secret',
+        ),
+        httpClient: failingHttp,
+      );
+      final backend = RfdbBackendService(client: client);
+      final res = await backend.registerWithEmail(
+        userId: 'u_fail',
+        fullName: 'Test User',
+        email: 'fail@rideflow.in',
+        phone: '+91 98765 43210',
+        city: 'Hyderabad',
+        password: 'password123',
+        role: UserRole.passenger,
+      );
+      expect(res.ok, isFalse);
+      expect(res.error, contains('Unauthorized'));
+    });
+  });
+
+  group('WhatsAppHelper (wa.me deep links)', () {
+    test('normalizes Indian mobile numbers and builds valid wa.me chat & share URIs', () {
+      expect(WhatsAppHelper.supportPhone, '919632361900');
+      expect(WhatsAppHelper.normalizeIndianPhone('9876543210'), '919876543210');
+      expect(WhatsAppHelper.normalizeIndianPhone('+91 98765-43210'), '919876543210');
+      expect(WhatsAppHelper.normalizeIndianPhone('09876543210'), '919876543210');
+
+      final chatUri = WhatsAppHelper.buildChatUri(phone: '9876543210', message: 'Hi Driver, OTP is 1234!');
+      expect(chatUri.toString(), 'https://wa.me/919876543210?text=Hi%20Driver%2C%20OTP%20is%201234!');
+
+      final shareUri = WhatsAppHelper.buildShareUri('Mumbai -> Pune ₹550');
+      expect(shareUri.scheme, 'https');
+      expect(shareUri.host, 'wa.me');
+      expect(shareUri.queryParameters['text'], 'Mumbai -> Pune ₹550');
     });
   });
 }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'rfdb_crypto.dart';
 import 'rfdb_database.dart';
@@ -27,7 +28,10 @@ class RfdbConfig {
     this.dbFileName = defaultFileName,
   });
 
-  bool get isConfigured => webAppUrl.trim().isNotEmpty && encryptionKey.trim().isNotEmpty;
+  bool get hasWebAppUrl => webAppUrl.trim().isNotEmpty;
+  bool get hasEncryptionKey => encryptionKey.trim().isNotEmpty;
+  bool get hasAppSecret => appSecret.trim().isNotEmpty;
+  bool get isConfigured => hasWebAppUrl && hasEncryptionKey;
 
   factory RfdbConfig.fromEnvironment() {
     const url = String.fromEnvironment('RFDB_WEB_APP_URL', defaultValue: '');
@@ -81,6 +85,7 @@ class RfdbSnapshot {
 /// - Optimistic concurrency control (`expectedRev`) with automatic 3x conflict retry
 /// - Lightweight in-memory cache + manual `refresh()` so UI rebuilds never re-fetch Drive
 /// - Separate AES-256-GCM encrypted `.enc` document file save/get for KYC & vehicle docs
+/// - Clear `debugPrint` diagnostics (never prints encryption key or app secret values)
 class RfdbDriveClient {
   final RfdbConfig config;
   final RfdbCrypto _crypto;
@@ -94,7 +99,14 @@ class RfdbDriveClient {
     http.Client? httpClient,
     this.maxConflictRetries = 3,
   })  : _crypto = RfdbCrypto.fromKeyString(config.encryptionKey),
-        _http = httpClient ?? http.Client();
+        _http = httpClient ?? http.Client() {
+    debugPrint(
+      '[RFDB] Client initialized: webAppUrlConfigured=${config.hasWebAppUrl}, '
+      'encryptionKeyConfigured=${config.hasEncryptionKey}, '
+      'appSecretConfigured=${config.hasAppSecret}, '
+      'dbFileName=${config.dbFileName}',
+    );
+  }
 
   RfdbSnapshot? get cachedSnapshot => _cache;
   int get cachedRev => _cache?.rev ?? 0;
@@ -104,8 +116,9 @@ class RfdbDriveClient {
   }
 
   /// Sends HTTP POST with `Content-Type: application/json` and follows Google Apps Script
-  /// 302 echo redirects (POST -> Location -> GET) reliably on all Flutter platforms.
+  /// 302 echo redirects (`POST` -> `Location` -> `GET`) reliably on all Flutter platforms.
   Future<Map<String, dynamic>> _postJson(Map<String, dynamic> payload) async {
+    final action = (payload['action'] ?? 'unknown').toString();
     final uri = Uri.parse(config.webAppUrl.trim());
     final req = http.Request('POST', uri)
       ..followRedirects = false
@@ -113,8 +126,9 @@ class RfdbDriveClient {
       ..headers['Accept'] = 'application/json, text/plain;q=0.9'
       ..body = jsonEncode(payload);
 
-    final streamed = await _http.send(req);
+    final streamed = await _http.send(req).timeout(const Duration(seconds: 25));
     var response = await http.Response.fromStream(streamed);
+    final initialStatus = response.statusCode;
 
     // Follow Google Apps Script 302 redirect chain using GET
     var hops = 0;
@@ -125,23 +139,45 @@ class RfdbDriveClient {
       final getReq = http.Request('GET', nextUri)
         ..followRedirects = false
         ..headers['Accept'] = 'application/json, text/plain;q=0.9';
-      final nextStreamed = await _http.send(getReq);
+      final nextStreamed = await _http.send(getReq).timeout(const Duration(seconds: 25));
       response = await http.Response.fromStream(nextStreamed);
       hops++;
     }
 
+    final trimmedBody = response.body.trim();
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      debugPrint('[RFDB] action=$action HTTP=$initialStatus->${response.statusCode} (hops=$hops) ERROR=non-2xx');
       throw RfdbTransportException(
-        'Apps Script HTTP ${response.statusCode}: ${response.body.substring(0, response.body.length.clamp(0, 300))}',
+        'Apps Script HTTP ${response.statusCode}: ${trimmedBody.substring(0, trimmedBody.length.clamp(0, 240))}',
         statusCode: response.statusCode,
       );
     }
 
-    final decoded = jsonDecode(response.body);
-    if (decoded is Map<String, dynamic>) {
-      return decoded;
+    if (trimmedBody.startsWith('<!DOCTYPE') || trimmedBody.startsWith('<html') || trimmedBody.startsWith('<HTML')) {
+      debugPrint('[RFDB] action=$action HTTP=$initialStatus->${response.statusCode} (hops=$hops) ERROR=HTML_RESPONSE');
+      throw RfdbTransportException(
+        'Apps Script returned HTML instead of JSON (check Web App deployment access = "Anyone").',
+        statusCode: response.statusCode,
+      );
     }
-    return {'ok': true, 'data': decoded};
+
+    final dynamic decoded;
+    try {
+      decoded = jsonDecode(trimmedBody);
+    } catch (e) {
+      debugPrint('[RFDB] action=$action HTTP=$initialStatus->${response.statusCode} ERROR=INVALID_JSON');
+      throw RfdbTransportException(
+        'Apps Script returned invalid JSON: ${trimmedBody.substring(0, trimmedBody.length.clamp(0, 200))}',
+        statusCode: response.statusCode,
+      );
+    }
+
+    final map = decoded is Map<String, dynamic> ? decoded : <String, dynamic>{'ok': true, 'data': decoded};
+    debugPrint(
+      '[RFDB] action=$action HTTP=$initialStatus->${response.statusCode} (hops=$hops) '
+      'ok=${map['ok']} rev=${map['rev']} error=${map['error'] ?? 'none'}',
+    );
+    return map;
   }
 
   /// Reads `rideflow.rfdb` from Drive (or returns the lightweight in-memory cache unless [forceRefresh] is true).
@@ -204,6 +240,7 @@ class RfdbDriveClient {
       if (errorCode == 'CONFLICT') {
         final serverRev = (resp['rev'] as num?)?.toInt() ?? expectedRev;
         final serverContent = (resp['content'] as String?)?.trim() ?? '';
+        debugPrint('[RFDB] write CONFLICT on expectedRev=$expectedRev (serverRev=$serverRev), retry ${attempt + 1}/$maxConflictRetries');
         final latestDb = serverContent.isEmpty
             ? RfdbDatabase.empty()
             : await _decryptDatabase(serverContent);
