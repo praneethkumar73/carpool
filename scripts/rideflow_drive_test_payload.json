@@ -1,0 +1,97 @@
+{
+  "app": "RideFlow",
+  "targetDriveEmail": "reneu.ev@gmail.com",
+  "timestamp": "2026-12-22T14:00:00.000Z",
+  "records": {
+    "passenger": {
+      "userId": "pas_test_001",
+      "fullName": "Aarav Mehta",
+      "phone": "+91 98765 43210",
+      "email": "aarav.passenger@example.in",
+      "role": "passenger",
+      "createdAt": "2026-12-22T10:00:00.000Z",
+      "isActive": true,
+      "fcmToken": "sample_fcm_token_passenger"
+    },
+    "publisher": {
+      "userId": "pub_test_001",
+      "publisherId": "PUB-1001",
+      "fullName": "Reneu Mobility Fleet",
+      "phone": "+91 98490 11223",
+      "email": "fleet.publisher@example.in",
+      "role": "publisher",
+      "createdAt": "2026-12-22T09:00:00.000Z",
+      "isActive": true,
+      "vehicle": {
+        "vehicleId": "veh_test_001",
+        "publisherId": "pub_test_001",
+        "make": "Tata Motors",
+        "model": "Nexon EV",
+        "plateNumber": "TS 09 EV 4821",
+        "totalSeats": 4,
+        "approvalStatus": "approved",
+        "rejectionReason": null,
+        "metadata": {
+          "insuranceExpiry": "2028-01-15",
+          "pucExpiry": "Exempt (EV)"
+        }
+      }
+    },
+    "driver": {
+      "driverId": "drv_test_001",
+      "fullName": "Kiran Rao",
+      "licenseNumber": "TS09 20240088120",
+      "licenseExpiryDate": "2029-12-31T00:00:00.000Z",
+      "approvalStatus": "approved",
+      "assignedPublisherId": "pub_test_001",
+      "isShiftActive": true,
+      "currentLocation": {
+        "lat": 17.4435,
+        "lng": 78.3772
+      }
+    },
+    "ride": {
+      "rideId": "ride_test_001",
+      "publisherId": "pub_test_001",
+      "vehicleId": "veh_test_001",
+      "driverId": "drv_test_001",
+      "tripStatus": "published",
+      "origin": {
+        "name": "HITEC City Cyber Towers",
+        "city": "Hyderabad",
+        "lat": 17.4504,
+        "lng": 78.3812
+      },
+      "destination": {
+        "name": "Benz Circle",
+        "city": "Vijayawada",
+        "lat": 16.4971,
+        "lng": 80.6548
+      },
+      "waypoints": [
+        {
+          "name": "Suryapet Highway Plaza",
+          "lat": 17.1415,
+          "lng": 79.6236
+        }
+      ],
+      "pricing": {
+        "perSeatInr": 650,
+        "currency": "INR"
+      },
+      "departureTime": "2026-12-23T06:30:00.000Z",
+      "availableSeats": 3,
+      "manifest": [
+        {
+          "manifestId": "bk_test_001",
+          "bookingId": "bk_test_001",
+          "passengerId": "pas_test_001",
+          "pickupWaypointIndex": 0,
+          "dropoffWaypointIndex": 1,
+          "boardingOtp": "4927",
+          "checkedInStatus": false
+        }
+      ]
+    }
+  }
+}

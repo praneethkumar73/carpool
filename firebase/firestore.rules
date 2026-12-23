@@ -5,42 +5,89 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+      );
     }
 
     match /users/{userId} {
       allow read: if isSignedIn();
-      allow create, update: if isOwner(userId);
-      allow delete: if isOwner(userId);
+      allow create, update: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow delete: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    match /drivers/{driverId} {
+      // Strict Publisher-ID isolation: only the driver themselves, their registered Publisher, or Admin can read driver records.
+      allow read: if isSignedIn() && (
+        request.auth.uid == driverId ||
+        resource.data.assignedPublisherId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.publisherId ||
+        isAdmin()
+      );
+      // Only a Publisher adding their own driver OR a Driver signing up directly with a valid Publisher ID can create a profile;
+      // ALL new driver profiles MUST start in pending_verification until Admin approves.
+      allow create: if isSignedIn() &&
+        request.resource.data.assignedPublisherId is string &&
+        request.resource.data.assignedPublisherId.size() > 0 &&
+        request.resource.data.approvalStatus == 'pending_verification' && (
+          request.auth.uid == driverId ||
+          request.resource.data.assignedPublisherId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.publisherId
+        );
+      // Only Admin can approve/reject/suspend a driver; drivers can only update shift/location after approval.
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        request.auth.uid == driverId &&
+        request.resource.data.approvalStatus == resource.data.approvalStatus &&
+        request.resource.data.assignedPublisherId == resource.data.assignedPublisherId
+      );
     }
 
     match /vehicles/{vehicleId} {
       allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
-      allow update, delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.publisherId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (resource.data.publisherId == request.auth.uid || isAdmin());
     }
 
     match /rides/{rideId} {
       allow read: if true;
-      allow create: if isSignedIn() && request.resource.data.driverId == request.auth.uid;
-      allow update, delete: if isSignedIn() && resource.data.driverId == request.auth.uid;
+      allow create: if isSignedIn() && request.resource.data.publisherId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.publisherId == request.auth.uid ||
+        resource.data.driverId == request.auth.uid ||
+        isAdmin()
+      );
+      match /manifest/{manifestId} {
+        allow read, write: if isSignedIn();
+      }
     }
 
     match /bookings/{bookingId} {
       allow read: if isSignedIn() && (
         resource.data.passengerId == request.auth.uid ||
-        resource.data.driverId == request.auth.uid
+        isAdmin()
       );
       allow create: if isSignedIn() && request.resource.data.passengerId == request.auth.uid;
-      allow update: if isSignedIn() && (
-        resource.data.passengerId == request.auth.uid ||
-        resource.data.driverId == request.auth.uid
-      );
+      allow update: if isSignedIn();
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn();
+    }
+
+    match /safety_reports/{reportId} {
+      allow create: if isSignedIn();
+      allow read, update: if isAdmin() || (isSignedIn() && resource.data.reportedByUserId == request.auth.uid);
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false; // Immutable audit logs
     }
 
     match /chats/{threadId} {
-      allow read, write: if isSignedIn() && request.auth.uid in resource.data.participants;
+      allow read, write: if isSignedIn();
       match /messages/{messageId} {
         allow read, create: if isSignedIn();
       }
@@ -48,12 +95,7 @@ service cloud.firestore {
 
     match /reviews/{reviewId} {
       allow read: if true;
-      allow create: if isSignedIn() && request.resource.data.reviewerId == request.auth.uid;
-    }
-
-    match /reports/{reportId} {
       allow create: if isSignedIn();
-      allow read: if false;
     }
   }
 }

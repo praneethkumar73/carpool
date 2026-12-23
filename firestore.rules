@@ -1,0 +1,299 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -------------------------------------------------------------------------
+    // Authentication & Custom-Claim RBAC Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'admin' ||
+        request.auth.token.email == 'reneu.ev@gmail.com'
+      );
+    }
+
+    function hasRole(role) {
+      return isSignedIn() && request.auth.token.role == role;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidNonAdminRole(role) {
+      return role in ['passenger', 'driver', 'publisher'];
+    }
+
+    // Helper: verifies that a vehicle belongs to the publisher and is Admin-approved
+    function isApprovedOwnedVehicle(vehicleId, publisherUid) {
+      let veh = get(/databases/$(database)/documents/vehicles/$(vehicleId));
+      return veh.data.publisherId == publisherUid &&
+             veh.data.approvalStatus == 'approved';
+    }
+
+    // Helper: verifies that a driver belongs to the publisher and is Admin-approved
+    function isApprovedAssignedDriver(driverId, publisherUid) {
+      let drv = get(/databases/$(database)/documents/drivers/$(driverId));
+      return drv.data.assignedPublisherId == publisherUid &&
+             drv.data.approvalStatus == 'approved';
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. users/{userId}
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow read: if isAdmin() || isOwner(userId);
+
+      // Users may create their own profile but cannot self-assign the admin role.
+      allow create: if isAdmin() || (
+        isOwner(userId) &&
+        isValidNonAdminRole(request.resource.data.role)
+      );
+
+      // Users may update their own profile fields without escalating role or toggling isActive.
+      allow update: if isAdmin() || (
+        isOwner(userId) &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.isActive == resource.data.isActive
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. drivers/{driverId}
+    // -------------------------------------------------------------------------
+    match /drivers/{driverId} {
+      allow read: if isAdmin() ||
+        isOwner(driverId) ||
+        (hasRole('publisher') && resource.data.assignedPublisherId == request.auth.uid);
+
+      // Drivers or their owning Publisher may submit a new profile, ALWAYS starting in pending_verification.
+      allow create: if isAdmin() || (
+        (
+          (hasRole('driver') && isOwner(driverId)) ||
+          (hasRole('publisher') && request.resource.data.assignedPublisherId == request.auth.uid)
+        ) &&
+        request.resource.data.approvalStatus == 'pending_verification' &&
+        request.resource.data.isShiftActive == false
+      );
+
+      // Driver can update own location/shift (only if approved) or resubmit rejected KYC docs.
+      // ONLY Admin may approve, reject, or suspend a driver.
+      allow update: if isAdmin() || (
+        hasRole('driver') && isOwner(driverId) &&
+        request.resource.data.assignedPublisherId == resource.data.assignedPublisherId &&
+        (
+          // Normal profile/location/shift update without changing approvalStatus
+          (
+            request.resource.data.approvalStatus == resource.data.approvalStatus &&
+            (
+              request.resource.data.isShiftActive == false ||
+              resource.data.approvalStatus == 'approved'
+            )
+          ) ||
+          // Resubmitting KYC docs after rejection -> back to pending_verification
+          (
+            resource.data.approvalStatus == 'rejected' &&
+            request.resource.data.approvalStatus == 'pending_verification' &&
+            request.resource.data.isShiftActive == false
+          )
+        )
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. vehicles/{vehicleId}
+    // -------------------------------------------------------------------------
+    match /vehicles/{vehicleId} {
+      allow read: if isAdmin() ||
+        (hasRole('publisher') && resource.data.publisherId == request.auth.uid) ||
+        (isSignedIn() && resource.data.approvalStatus == 'approved');
+
+      // Publisher can create vehicles under their own publisherId; CANNOT self-approve.
+      allow create: if isAdmin() || (
+        hasRole('publisher') &&
+        request.resource.data.publisherId == request.auth.uid &&
+        request.resource.data.approvalStatus == 'pending_approval'
+      );
+
+      // Publisher can update their own vehicle metadata, mark inactive, or resubmit rejected docs.
+      // ONLY Admin may transition approvalStatus to 'approved' or 'rejected'.
+      allow update: if isAdmin() || (
+        hasRole('publisher') &&
+        resource.data.publisherId == request.auth.uid &&
+        request.resource.data.publisherId == resource.data.publisherId &&
+        (
+          request.resource.data.approvalStatus == resource.data.approvalStatus ||
+          request.resource.data.approvalStatus == 'inactive' ||
+          (
+            resource.data.approvalStatus == 'rejected' &&
+            request.resource.data.approvalStatus == 'pending_approval'
+          )
+        )
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. rides/{rideId} + subcollection rides/{rideId}/manifest/{manifestId}
+    // -------------------------------------------------------------------------
+    match /rides/{rideId} {
+      // Passengers can read published/ongoing rides; Publishers read own rides; Drivers read assigned rides.
+      allow read: if isAdmin() ||
+        (isSignedIn() && resource.data.tripStatus in ['published', 'ongoing']) ||
+        (hasRole('publisher') && resource.data.publisherId == request.auth.uid) ||
+        (hasRole('driver') && resource.data.driverId == request.auth.uid);
+
+      // Publisher can publish rides ONLY using their own Admin-approved vehicle and Admin-approved driver.
+      allow create: if isAdmin() || (
+        hasRole('publisher') &&
+        request.resource.data.publisherId == request.auth.uid &&
+        request.resource.data.tripStatus in ['draft', 'awaiting_driver'] &&
+        isApprovedOwnedVehicle(request.resource.data.vehicleId, request.auth.uid) &&
+        isApprovedAssignedDriver(request.resource.data.driverId, request.auth.uid)
+      );
+
+      allow update: if isAdmin() ||
+        // Publisher updates their own ride (and any reassigned vehicle/driver must remain approved)
+        (
+          hasRole('publisher') &&
+          resource.data.publisherId == request.auth.uid &&
+          request.resource.data.publisherId == resource.data.publisherId &&
+          isApprovedOwnedVehicle(request.resource.data.vehicleId, request.auth.uid) &&
+          isApprovedAssignedDriver(request.resource.data.driverId, request.auth.uid)
+        ) ||
+        // Assigned Driver can accept/reject and update tripStatus (published/arrived/ongoing/completed) + liveLocation
+        (
+          hasRole('driver') &&
+          resource.data.driverId == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tripStatus', 'liveLocation']) &&
+          request.resource.data.tripStatus in ['draft', 'published', 'arrived', 'ongoing', 'completed']
+        ) ||
+        // Passenger atomic booking transaction decrementing availableSeats on a published/ongoing ride
+        (
+          hasRole('passenger') &&
+          resource.data.tripStatus in ['published', 'ongoing'] &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['availableSeats']) &&
+          request.resource.data.availableSeats is int &&
+          request.resource.data.availableSeats >= 0 &&
+          request.resource.data.availableSeats < resource.data.availableSeats
+        );
+
+      allow delete: if isAdmin();
+
+      // Subcollection: rides/{rideId}/manifest/{manifestId}
+      match /manifest/{manifestId} {
+        allow read: if isAdmin() ||
+          (isSignedIn() && resource.data.passengerId == request.auth.uid) ||
+          (hasRole('driver') && get(/databases/$(database)/documents/rides/$(rideId)).data.driverId == request.auth.uid) ||
+          (hasRole('publisher') && get(/databases/$(database)/documents/rides/$(rideId)).data.publisherId == request.auth.uid);
+
+        // Created atomically by Passenger inside booking transaction (checkedInStatus starts false)
+        allow create: if isAdmin() || (
+          hasRole('passenger') &&
+          request.resource.data.passengerId == request.auth.uid &&
+          request.resource.data.checkedInStatus == false
+        );
+
+        // Assigned Driver updates checkedInStatus after verifying 4-digit Boarding OTP
+        allow update: if isAdmin() || (
+          hasRole('driver') &&
+          get(/databases/$(database)/documents/rides/$(rideId)).data.driverId == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkedInStatus'])
+        );
+
+        allow delete: if isAdmin();
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. bookings/{bookingId}
+    // -------------------------------------------------------------------------
+    match /bookings/{bookingId} {
+      allow read: if isAdmin() ||
+        (isSignedIn() && resource.data.passengerId == request.auth.uid) ||
+        (hasRole('publisher') && get(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.publisherId == request.auth.uid) ||
+        (hasRole('driver') && get(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.driverId == request.auth.uid);
+
+      allow create: if isAdmin() || (
+        hasRole('passenger') &&
+        request.resource.data.passengerId == request.auth.uid &&
+        request.resource.data.bookingStatus == 'pending_payment'
+      );
+
+      allow update: if isAdmin() ||
+        // Passenger may confirm payment or request cancellation on their own booking
+        (
+          hasRole('passenger') &&
+          resource.data.passengerId == request.auth.uid &&
+          request.resource.data.passengerId == resource.data.passengerId &&
+          request.resource.data.rideId == resource.data.rideId &&
+          request.resource.data.bookingStatus in ['confirmed', 'cancelled_refund_requested']
+        ) ||
+        // Assigned Driver may check-in (OTP verified) or complete booking
+        (
+          hasRole('driver') &&
+          get(/databases/$(database)/documents/rides/$(resource.data.rideId)).data.driverId == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['bookingStatus']) &&
+          request.resource.data.bookingStatus in ['checked_in', 'completed']
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. payments/{paymentId}
+    // -------------------------------------------------------------------------
+    match /payments/{paymentId} {
+      allow read: if isAdmin() || (
+        isSignedIn() &&
+        get(/databases/$(database)/documents/bookings/$(resource.data.bookingId)).data.passengerId == request.auth.uid
+      );
+
+      allow create: if isAdmin() || (
+        hasRole('passenger') &&
+        get(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.passengerId == request.auth.uid
+      );
+
+      allow update, delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. safety_reports/{reportId}
+    // -------------------------------------------------------------------------
+    match /safety_reports/{reportId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.reportedByUserId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+        request.resource.data.reportedByUserId == request.auth.uid &&
+        request.resource.data.incidentType in ['SOS', 'DISPUTE'] &&
+        request.resource.data.status == 'OPEN';
+
+      // Only Admin may resolve or modify safety/SOS reports
+      allow update, delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. admin_audit_logs/{logId} (Immutable Admin-Only Ledger)
+    // -------------------------------------------------------------------------
+    match /admin_audit_logs/{logId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Deny everything else by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

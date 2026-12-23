@@ -1,0 +1,53 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'admin' ||
+        request.auth.token.email == 'reneu.ev@gmail.com'
+      );
+    }
+
+    function isEncryptedPayload() {
+      return request.resource != null &&
+             request.resource.size < 15 * 1024 * 1024 &&
+             request.resource.metadata['encrypted'] == 'true' &&
+             request.resource.metadata['algorithm'] == 'AES-256-GCM';
+    }
+
+    // Encrypted Driving Licence & Aadhaar documents (`licenses/{driverId}/{fileName}.enc`)
+    // Public downloads are completely forbidden; only authorized Admins may read/decrypt.
+    match /licenses/{driverId}/{fileName} {
+      allow read: if isAdmin();
+      allow create, update: if isEncryptedPayload() && (
+        isAdmin() ||
+        (isSignedIn() && request.auth.uid == driverId) ||
+        (isSignedIn() && request.auth.token.role == 'publisher')
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Encrypted Vehicle RC, Commercial Insurance & PUC documents (`vehicles/{vehicleId}/{fileName}.enc`)
+    // Only authorized Admins may read/decrypt; Publishers upload encrypted blobs.
+    match /vehicles/{vehicleId}/{fileName} {
+      allow read: if isAdmin();
+      allow create, update: if isEncryptedPayload() && (
+        isAdmin() ||
+        (isSignedIn() && request.auth.token.role == 'publisher')
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Deny all other storage paths by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

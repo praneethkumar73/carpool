@@ -1,18 +1,19 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+    match /licenses/{driverId}/{allPaths=**} {
+      allow read: if request.auth != null && (request.auth.uid == driverId || request.auth.token.admin == true);
+      allow write: if request.auth != null && request.auth.uid == driverId
+                   && request.resource.size < 10 * 1024 * 1024;
+    }
+    match /vehicles/{vehicleId}/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && request.resource.size < 10 * 1024 * 1024;
+    }
     match /avatars/{userId}/{allPaths=**} {
       allow read: if request.auth != null;
       allow write: if request.auth != null && request.auth.uid == userId
                    && request.resource.size < 5 * 1024 * 1024;
-    }
-    match /id_docs/{userId}/{allPaths=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId
-                         && request.resource.size < 10 * 1024 * 1024;
-    }
-    match /vehicles/{userId}/{allPaths=**} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null && request.auth.uid == userId;
     }
   }
 }

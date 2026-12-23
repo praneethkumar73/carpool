@@ -5,7 +5,7 @@ admin.initializeApp();
 const db = admin.firestore();
 
 /**
- * Atomically locks requested seats on a ride and writes the booking document.
+ * Atomically locks requested seats on a published ride and issues a 4-digit boarding OTP.
  */
 export const createBookingLock = onCall(async (request) => {
   if (!request.auth) {
@@ -19,6 +19,7 @@ export const createBookingLock = onCall(async (request) => {
   };
   const rideRef = db.collection("rides").doc(rideId);
   const bookingRef = db.collection("bookings").doc(bookingId);
+  const boardingOtp = String(Math.floor(1000 + Math.random() * 9000));
 
   return db.runTransaction(async (tx) => {
     const rideSnap = await tx.get(rideRef);
@@ -35,41 +36,20 @@ export const createBookingLock = onCall(async (request) => {
       rideId,
       passengerId: request.auth!.uid,
       driverId: rideSnap.data()?.driverId,
-      seatIds,
-      totalAmount,
-      status: "CONFIRMED",
+      seatCount: seatIds.length,
+      fareAmount: totalAmount,
+      currency: "INR",
+      bookingStatus: "confirmed",
+      boardingOtp,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
-    return { status: "LOCKED", bookingId };
+    return { status: "LOCKED", bookingId, boardingOtp };
   });
 });
 
 /**
- * Dispatches FCM push notifications for booking updates, chat messages, or SOS alerts.
- */
-export const sendPushNotification = onCall(async (request) => {
-  if (!request.auth) {
-    throw new HttpsError("unauthenticated", "Authentication required.");
-  }
-  const { userId, title, body } = request.data as {
-    userId: string;
-    title: string;
-    body: string;
-  };
-  const userDoc = await db.collection("users").doc(userId).get();
-  const fcmToken = userDoc.data()?.fcmToken as string | undefined;
-  if (!fcmToken) {
-    return { sent: false, reason: "NO_TOKEN" };
-  }
-  await admin.messaging().send({
-    token: fcmToken,
-    notification: { title, body },
-  });
-  return { sent: true };
-});
-
-/**
- * Calculates tiered cancellation refund and records refund transaction.
+ * 3-Tier Cancellation Refund Policy (Section 3.1):
+ * >24h: 100% minus processor fee | 4-24h: 50% | <4h: 0%
  */
 export const processBookingRefund = onCall(async (request) => {
   if (!request.auth) {
@@ -85,14 +65,37 @@ export const processBookingRefund = onCall(async (request) => {
   if (!snap.exists) {
     throw new HttpsError("not-found", "Booking not found.");
   }
-  const totalAmount = Number(snap.data()?.totalAmount ?? 0);
-  const refundAmount = hoursBeforeDeparture >= 24 ? totalAmount * 0.92 : totalAmount * 0.5;
+  const totalAmount = Number(snap.data()?.fareAmount ?? 0);
+  let refundAmount = 0;
+  if (hoursBeforeDeparture > 24) {
+    refundAmount = Math.max(0, totalAmount * 0.90);
+  } else if (hoursBeforeDeparture >= 4) {
+    refundAmount = totalAmount * 0.50;
+  }
 
   await bookingRef.update({
-    status: "CANCELLED",
+    bookingStatus: "refund_processing",
     cancellationReason: reason,
     refundAmount,
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   });
-  return { bookingId, refundAmount };
+  return { bookingId, refundAmount, currency: "INR" };
+});
+
+export const sendPushNotification = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication required.");
+  }
+  const { userId, title, body } = request.data as {
+    userId: string;
+    title: string;
+    body: string;
+  };
+  const userDoc = await db.collection("users").doc(userId).get();
+  const fcmToken = userDoc.data()?.fcmToken as string | undefined;
+  if (!fcmToken) {
+    return { sent: false, reason: "NO_TOKEN" };
+  }
+  await admin.messaging().send({ token: fcmToken, notification: { title, body } });
+  return { sent: true };
 });

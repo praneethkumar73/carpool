@@ -1,0 +1,1685 @@
+import 'dart:math';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/rideflow_models.dart';
+import '../services/fare_calculator.dart';
+import '../services/location_service.dart';
+import '../services/rfdb_backend_service.dart';
+
+final rideFlowProvider = ChangeNotifierProvider<RideFlowController>((ref) {
+  return RideFlowController();
+});
+
+class RideFlowController extends ChangeNotifier {
+  final RfdbBackendService rfdb = RfdbBackendService();
+  final LocationService locationService = LocationService();
+
+  /// Manually refreshes `rideflow.rfdb` from Google Drive (bypasses in-memory cache).
+  Future<void> refreshFromDrive() async {
+    await rfdb.refreshFromDrive();
+    notifyListeners();
+  }
+
+  bool hasCompletedOnboarding = false;
+  bool isAuthenticated = false;
+  UserRole activeRole = UserRole.passenger;
+  String phoneForOtp = '';
+
+  late UserProfile currentUser;
+  late List<PublisherAccount> publishers;
+  late String activePublisherId;
+  late List<DriverRecord> drivers;
+  late String activeDriverId;
+  late List<Vehicle> vehicles;
+  late List<Ride> rides;
+  late List<PopularRoute> popularRoutes;
+  late List<Booking> bookings;
+  Booking? activeBooking;
+  late List<PaymentTransaction> transactions;
+  RefundDetail? activeRefund;
+  late List<ChatThread> chatThreads;
+  late Map<String, List<ChatMessage>> messagesByThread;
+  late List<AppNotification> notifications;
+  late List<RideAlert> rideAlerts;
+  late List<Review> reviews;
+  late List<EmergencyContact> emergencyContacts;
+  late List<SafetyReport> safetyReports;
+  late List<AdminAuditLog> adminAuditLogs;
+  late List<ManagedAccount> managedAccounts;
+  late List<FaqArticle> faqArticles;
+  late DriverEarningsSummary driverEarnings;
+  PlatformConfig platformConfig = const PlatformConfig();
+
+  SearchQuery searchQuery = const SearchQuery();
+  PublishRideDraft publishDraft = const PublishRideDraft();
+  List<LocationPoint> placeSuggestions = LocationService.curatedIndianPlaces.take(15).toList();
+  LocationPermissionState locationPermission = LocationPermissionState.unknown;
+  LocationPoint? userCurrentLocation;
+  bool isLocatingUser = false;
+  bool isSearchingPlaces = false;
+  String? locationStatusMessage;
+  int _searchSeq = 0;
+  int _idSeq = 1;
+  String _nextId(String prefix) => '${prefix}_${DateTime.now().millisecondsSinceEpoch % 100000}_${_idSeq++}';
+  Set<String> selectedSeatIds = {'P1'};
+  PaymentMethodType selectedPaymentMethod = PaymentMethodType.upi;
+  PaymentResult? lastPaymentResult;
+  bool simulatePaymentFailure = false;
+  bool liveLocationShared = true;
+
+  RideFlowController() {
+    _initEmptyState();
+    _loadSession();
+  }
+
+  Future<void> _loadSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      hasCompletedOnboarding = prefs.getBool('rf_onboarding') ?? false;
+      isAuthenticated = prefs.getBool('rf_authenticated') ?? false;
+      final savedRole = prefs.getString('rf_role');
+      if (savedRole != null) {
+        activeRole = UserRole.values.where((r) => r.name == savedRole).firstOrNull ?? UserRole.passenger;
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _saveSession() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('rf_onboarding', hasCompletedOnboarding);
+      await prefs.setBool('rf_authenticated', isAuthenticated);
+      await prefs.setString('rf_role', activeRole.name);
+    } catch (_) {}
+  }
+
+  String routeForRole(UserRole role) {
+    return switch (role) {
+      UserRole.passenger => '/home',
+      UserRole.driver => '/driver-portal',
+      UserRole.publisher => '/driver-dashboard',
+      UserRole.admin => '/admin',
+    };
+  }
+
+  Future<void> switchRole(UserRole role) async {
+    activeRole = role;
+    currentUser = currentUser.copyWith(role: role);
+    await _saveSession();
+    rfdb.syncUserProfile(currentUser);
+    notifyListeners();
+  }
+
+  void _initEmptyState() {
+    currentUser = const UserProfile(
+      id: '',
+      firstName: '',
+      lastName: '',
+      email: '',
+      phone: '',
+      city: '',
+      role: UserRole.passenger,
+      bio: '',
+      memberSince: '2026',
+      rating: 0.0,
+      reviewCount: 0,
+      ridesTaken: 0,
+      ridesPublished: 0,
+      verification: VerificationState(
+        phoneVerified: false,
+        emailVerified: false,
+        governmentIdStatus: VerificationStatus.unverified,
+        driverLicenseStatus: VerificationStatus.unverified,
+        selfieStatus: VerificationStatus.unverified,
+      ),
+    );
+
+    publishers = [];
+    activePublisherId = '';
+    drivers = [];
+    activeDriverId = '';
+    vehicles = [];
+    rides = [];
+    popularRoutes = [];
+
+    driverEarnings = const DriverEarningsSummary(
+      totalEarnings: 0.0,
+      commissionDeducted: 0.0,
+      pendingPayout: 0.0,
+      growthPercent: 0.0,
+      activeRidesCount: 0,
+      pendingRequestsCount: 0,
+      upcomingRidesCount: 0,
+      averageRating: 0.0,
+      chartPoints: [
+        DailyEarningPoint('Mon', 0),
+        DailyEarningPoint('Tue', 0),
+        DailyEarningPoint('Wed', 0),
+        DailyEarningPoint('Thu', 0),
+        DailyEarningPoint('Fri', 0),
+        DailyEarningPoint('Sat', 0),
+        DailyEarningPoint('Sun', 0),
+      ],
+    );
+
+    bookings = [];
+    activeBooking = null;
+    transactions = [];
+    activeRefund = null;
+    safetyReports = [];
+    adminAuditLogs = [];
+    managedAccounts = [];
+    chatThreads = [];
+    messagesByThread = {};
+    notifications = [];
+    rideAlerts = [];
+    reviews = [];
+    emergencyContacts = [];
+
+    faqArticles = const [
+      FaqArticle(
+        id: 'faq_1',
+        category: 'Boarding OTP',
+        question: 'How does the 4-Digit Boarding OTP work?',
+        answer: 'Upon INR payment capture, RideFlow issues a 4-digit numeric boarding OTP on your e-ticket. Your Driver enters this OTP at pickup to check you in securely.',
+      ),
+      FaqArticle(
+        id: 'faq_2',
+        category: '3-Tier Cancellation & Refund',
+        question: 'What is the tiered cancellation refund policy?',
+        answer: '>24h before departure: 100% refund minus processor fees. 4–24h prior: 50% refund. <4h prior: 0% non-refundable. Driver or Admin cancellations always refund 100%.',
+      ),
+      FaqArticle(
+        id: 'faq_3',
+        category: 'Compliance & Approvals',
+        question: 'Why must Drivers and Vehicles be Admin-approved?',
+        answer: 'For passenger safety, every Driver Licence and Vehicle (RC, Commercial Insurance, PUC) stays in pending_verification / pending_approval until audited by an Admin.',
+      ),
+    ];
+  }
+
+  void _registerManagedAccount(ManagedAccount account) {
+    if (account.accountId.isEmpty) return;
+    final idx = managedAccounts.indexWhere((a) => a.accountId == account.accountId);
+    if (idx >= 0) {
+      managedAccounts = [
+        ...managedAccounts.sublist(0, idx),
+        account,
+        ...managedAccounts.sublist(idx + 1),
+      ];
+    } else {
+      managedAccounts = [account, ...managedAccounts];
+    }
+  }
+
+  String _todayLabel() {
+    final now = DateTime.now();
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${months[now.month - 1]} ${now.day.toString().padLeft(2, '0')}, ${now.year}';
+  }
+
+  // --- Auth & Verification ---
+
+  Future<void> completeOnboarding() async {
+    hasCompletedOnboarding = true;
+    await _saveSession();
+    notifyListeners();
+  }
+
+  Future<void> signInWithEmail(String email, String password, {UserRole? role}) async {
+    final authRes = await rfdb.signInWithEmail(email, password);
+    if (!authRes.ok) {
+      throw StateError(authRes.error ?? 'Invalid email or password.');
+    }
+    if (role != null) {
+      activeRole = role;
+    } else if (authRes.role != null) {
+      activeRole = authRes.role!;
+    }
+    final cleanEmail = email.trim();
+    final derivedName = cleanEmail.contains('@') ? cleanEmail.split('@').first : 'Member';
+    final resolvedId = authRes.userId ?? (currentUser.id.isNotEmpty ? currentUser.id : _nextId('user'));
+    final existingParts = (authRes.fullName ?? '').trim().split(' ').where((p) => p.isNotEmpty).toList();
+    currentUser = currentUser.copyWith(
+      id: resolvedId,
+      firstName: existingParts.isNotEmpty
+          ? existingParts.first
+          : (currentUser.firstName.isNotEmpty ? currentUser.firstName : derivedName),
+      lastName: existingParts.length > 1 ? existingParts.skip(1).join(' ') : currentUser.lastName,
+      role: activeRole,
+      email: cleanEmail.isNotEmpty ? cleanEmail : currentUser.email,
+      phone: (authRes.phone ?? '').isNotEmpty ? authRes.phone : currentUser.phone,
+      city: (authRes.city ?? '').isNotEmpty ? authRes.city : currentUser.city,
+    );
+    _registerManagedAccount(ManagedAccount(
+      accountId: currentUser.id,
+      name: currentUser.fullName.isNotEmpty ? currentUser.fullName : derivedName,
+      email: currentUser.email,
+      role: activeRole,
+    ));
+    isAuthenticated = true;
+    hasCompletedOnboarding = true;
+    await _saveSession();
+    rfdb.syncUserProfile(currentUser);
+    notifyListeners();
+  }
+
+  Future<void> signInWithGoogle({UserRole? role}) async {
+    if (role != null) activeRole = role;
+    final resolvedId = currentUser.id.isNotEmpty ? currentUser.id : _nextId('user');
+    currentUser = currentUser.copyWith(id: resolvedId, role: activeRole);
+    _registerManagedAccount(ManagedAccount(
+      accountId: currentUser.id,
+      name: currentUser.fullName.isNotEmpty ? currentUser.fullName : 'Google User',
+      email: currentUser.email,
+      role: activeRole,
+    ));
+    isAuthenticated = true;
+    hasCompletedOnboarding = true;
+    await _saveSession();
+    rfdb.syncUserProfile(currentUser);
+    notifyListeners();
+  }
+
+  Future<void> registerUser({
+    required String firstName,
+    required String lastName,
+    required String email,
+    required String phone,
+    required String city,
+    required String password,
+    required UserRole role,
+    String? publisherId,
+    String? licenseNumber,
+    String? aadhaarNumber,
+    String? dlFrontImage,
+    String? dlBackImage,
+    String? aadhaarFrontImage,
+    String? aadhaarBackImage,
+  }) async {
+    final newUserId = _nextId('user');
+    activeRole = role;
+    currentUser = currentUser.copyWith(
+      id: newUserId,
+      firstName: firstName.trim().isNotEmpty ? firstName.trim() : currentUser.firstName,
+      lastName: lastName.trim().isNotEmpty ? lastName.trim() : currentUser.lastName,
+      email: email.trim().isNotEmpty ? email.trim() : currentUser.email,
+      phone: phone.trim().isNotEmpty ? phone.trim() : currentUser.phone,
+      city: city.trim().isNotEmpty ? city.trim() : currentUser.city,
+      role: role,
+    );
+    await rfdb.registerWithEmail(
+      userId: currentUser.id,
+      fullName: currentUser.fullName,
+      email: currentUser.email,
+      phone: currentUser.phone,
+      city: currentUser.city,
+      password: password,
+      role: role,
+    );
+    _registerManagedAccount(ManagedAccount(
+      accountId: currentUser.id,
+      name: currentUser.fullName.isNotEmpty ? currentUser.fullName : 'RideFlow User',
+      email: currentUser.email,
+      role: role,
+    ));
+    if (role == UserRole.publisher) {
+      createPublisherAccount(
+        companyName: currentUser.fullName.isNotEmpty ? '${currentUser.fullName} Fleet' : 'My Fleet',
+        ownerName: currentUser.fullName.isNotEmpty ? currentUser.fullName : 'Publisher Owner',
+        city: currentUser.city.isNotEmpty ? currentUser.city : 'India',
+        phone: currentUser.phone,
+      );
+    } else if (role == UserRole.driver && publisherId != null && publisherId.trim().isNotEmpty) {
+      final matched = findPublisherById(publisherId);
+      if (matched != null) {
+        await submitDriverLicense(
+          fullName: currentUser.fullName,
+          phone: currentUser.phone,
+          homeTerminal: currentUser.city,
+          licenseNumber: (licenseNumber ?? '').trim(),
+          aadhaarNumber: (aadhaarNumber ?? '').trim(),
+          expiryDate: DateTime.now().add(const Duration(days: 1095)),
+          publisherId: matched.publisherId,
+          dlFrontImage: dlFrontImage ?? '',
+          dlBackImage: dlBackImage ?? '',
+          aadhaarFrontImage: aadhaarFrontImage ?? '',
+          aadhaarBackImage: aadhaarBackImage ?? '',
+          onboardingSource: 'Driver Direct Sign-Up',
+        );
+      }
+    }
+    phoneForOtp = currentUser.phone;
+    isAuthenticated = true;
+    hasCompletedOnboarding = true;
+    await _saveSession();
+    notifyListeners();
+  }
+
+  Future<void> sendPasswordReset(String email) => rfdb.sendPasswordReset(email);
+
+  Future<bool> verifyOtp(String code) async {
+    if (code.length < 4) return false;
+    currentUser = currentUser.copyWith(verification: currentUser.verification.copyWith(phoneVerified: true));
+    isAuthenticated = true;
+    hasCompletedOnboarding = true;
+    await _saveSession();
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> submitIdVerification(String docType) async {
+    await rfdb.uploadComplianceAsset('licenses', currentUser.id, '$docType.jpg');
+    currentUser = currentUser.copyWith(
+      verification: currentUser.verification.copyWith(
+        governmentIdStatus: VerificationStatus.verified,
+        driverLicenseStatus: VerificationStatus.verified,
+        selfieStatus: VerificationStatus.verified,
+      ),
+    );
+    rfdb.syncUserProfile(currentUser);
+    notifyListeners();
+  }
+
+  void confirmPhoneAndEmailVerification() {
+    currentUser = currentUser.copyWith(
+      verification: currentUser.verification.copyWith(phoneVerified: true, emailVerified: true),
+    );
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    await rfdb.signOut();
+    isAuthenticated = false;
+    await _saveSession();
+    notifyListeners();
+  }
+
+  Future<void> deleteAccount() async {
+    await rfdb.deleteAccount(currentUser.id);
+    isAuthenticated = false;
+    hasCompletedOnboarding = false;
+    await _saveSession();
+    notifyListeners();
+  }
+
+  // --- Driver Role Actions (Section 3.2) ---
+
+  DriverRecord? get activeDriver =>
+      drivers.where((d) => d.driverId == activeDriverId).firstOrNull ?? drivers.firstOrNull;
+
+  void selectActiveDriver(String driverId) {
+    activeDriverId = driverId;
+    notifyListeners();
+  }
+
+  void toggleDriverShift(String driverId, bool online) {
+    DriverRecord? updated;
+    drivers = drivers.map((d) {
+      if (d.driverId == driverId) {
+        // Admin approval is mandatory before any driver can go online.
+        final allowedOnline = online && d.approvalStatus == DriverApprovalStatus.approved && !d.isExpired;
+        updated = d.copyWith(isShiftActive: allowedOnline);
+        return updated!;
+      }
+      return d;
+    }).toList();
+    if (updated != null) {
+      rfdb.syncDriverRecord(updated!);
+    }
+    notifyListeners();
+  }
+
+  /// Driver Direct Sign-Up: MUST enter a valid Publisher ID + upload DL (Front & Back) + Aadhaar (Front & Back).
+  /// ALWAYS enters `pending_verification` for Admin approval.
+  Future<String?> submitDriverLicense({
+    required String fullName,
+    required String phone,
+    required String homeTerminal,
+    required String licenseNumber,
+    String aadhaarNumber = '',
+    required DateTime expiryDate,
+    required String publisherId,
+    required String dlFrontImage,
+    required String dlBackImage,
+    required String aadhaarFrontImage,
+    required String aadhaarBackImage,
+    String onboardingSource = 'Driver Direct Sign-Up',
+  }) async {
+    final pub = findPublisherById(publisherId);
+    if (pub == null) {
+      return 'Invalid Publisher ID "$publisherId". Create a Publisher account first or enter a registered Publisher ID (e.g., PUB-1001).';
+    }
+    if (dlFrontImage.trim().isEmpty ||
+        dlBackImage.trim().isEmpty ||
+        aadhaarFrontImage.trim().isEmpty ||
+        aadhaarBackImage.trim().isEmpty) {
+      return 'Please upload all 4 KYC photos: Driving Licence (Front & Back) and Aadhaar Card (Front & Back).';
+    }
+    final id = _nextId('drv');
+    final dlFrontUrl = await rfdb.uploadComplianceAsset('licenses', id, 'dl_front.jpg', localFilePath: dlFrontImage);
+    final dlBackUrl = await rfdb.uploadComplianceAsset('licenses', id, 'dl_back.jpg', localFilePath: dlBackImage);
+    final aadhaarFrontUrl = await rfdb.uploadComplianceAsset('licenses', id, 'aadhaar_front.jpg', localFilePath: aadhaarFrontImage);
+    final aadhaarBackUrl = await rfdb.uploadComplianceAsset('licenses', id, 'aadhaar_back.jpg', localFilePath: aadhaarBackImage);
+    final record = DriverRecord(
+      driverId: id,
+      fullName: fullName.trim().isEmpty ? (currentUser.fullName.isEmpty ? 'Driver' : currentUser.fullName) : fullName.trim(),
+      phone: phone.trim().isEmpty ? currentUser.phone : phone.trim(),
+      homeTerminal: homeTerminal.trim().isEmpty ? pub.city : homeTerminal.trim(),
+      licenseNumber: licenseNumber.trim().toUpperCase(),
+      aadhaarNumber: aadhaarNumber.trim(),
+      licenseExpiryDate: expiryDate,
+      licenseDocumentUrl: dlFrontUrl,
+      dlFrontImage: dlFrontUrl,
+      dlBackImage: dlBackUrl,
+      aadhaarFrontImage: aadhaarFrontUrl,
+      aadhaarBackImage: aadhaarBackUrl,
+      assignedPublisherId: pub.publisherId,
+      onboardingSource: onboardingSource,
+      approvalStatus: DriverApprovalStatus.pendingVerification, // Mandatory Admin approval!
+      isShiftActive: false,
+      rating: 0.0,
+      completedTrips: 0,
+      totalEarningsInr: 0.0,
+    );
+    drivers = [record, ...drivers];
+    activeDriverId = id;
+    _registerManagedAccount(ManagedAccount(
+      accountId: id,
+      name: record.fullName,
+      email: '${id}@rideflow.in',
+      role: UserRole.driver,
+    ));
+    rfdb.syncDriverRecord(record);
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'Driver KYC Pending Admin Approval',
+        body: '${record.fullName} (DL + Aadhaar Front/Back • ${pub.publisherId}) queued for Admin approval.',
+        timestamp: 'Just now',
+        category: NotificationCategory.systemNotice,
+      ),
+      ...notifications,
+    ];
+    notifyListeners();
+    return null;
+  }
+
+  /// Publisher-Only Add Driver: Automatically links to active Publisher ID, requires DL (Front/Back) + Aadhaar (Front/Back),
+  /// and ALWAYS requires Admin approval.
+  Future<String?> addDriverByPublisher({
+    required String fullName,
+    required String phone,
+    required String homeTerminal,
+    required String licenseNumber,
+    required String aadhaarNumber,
+    required DateTime expiryDate,
+    required String dlFrontImage,
+    required String dlBackImage,
+    required String aadhaarFrontImage,
+    required String aadhaarBackImage,
+  }) async {
+    if (activePublisher == null) {
+      return 'Please create a Publisher Fleet Account first to generate your Publisher ID.';
+    }
+    return submitDriverLicense(
+      fullName: fullName,
+      phone: phone,
+      homeTerminal: homeTerminal,
+      licenseNumber: licenseNumber,
+      aadhaarNumber: aadhaarNumber,
+      expiryDate: expiryDate,
+      publisherId: activePublisherId,
+      dlFrontImage: dlFrontImage,
+      dlBackImage: dlBackImage,
+      aadhaarFrontImage: aadhaarFrontImage,
+      aadhaarBackImage: aadhaarBackImage,
+      onboardingSource: 'Added by Publisher ($activePublisherId)',
+    );
+  }
+
+  /// Driver Flow: Verification Failed -> Fix deficiencies, re-upload DL & Aadhaar Front/Back -> Verification Hold
+  Future<void> resubmitDriverLicense({
+    required String driverId,
+    required String licenseNumber,
+    required DateTime expiryDate,
+    String? aadhaarNumber,
+    String? dlFrontImage,
+    String? dlBackImage,
+    String? aadhaarFrontImage,
+    String? aadhaarBackImage,
+  }) async {
+    final dlF = dlFrontImage != null && dlFrontImage.isNotEmpty
+        ? await rfdb.uploadComplianceAsset('licenses', driverId, 'dl_front_resubmitted.jpg', localFilePath: dlFrontImage)
+        : null;
+    final dlB = dlBackImage != null && dlBackImage.isNotEmpty
+        ? await rfdb.uploadComplianceAsset('licenses', driverId, 'dl_back_resubmitted.jpg', localFilePath: dlBackImage)
+        : null;
+    final aadF = aadhaarFrontImage != null && aadhaarFrontImage.isNotEmpty
+        ? await rfdb.uploadComplianceAsset('licenses', driverId, 'aadhaar_front_resubmitted.jpg', localFilePath: aadhaarFrontImage)
+        : null;
+    final aadB = aadhaarBackImage != null && aadhaarBackImage.isNotEmpty
+        ? await rfdb.uploadComplianceAsset('licenses', driverId, 'aadhaar_back_resubmitted.jpg', localFilePath: aadhaarBackImage)
+        : null;
+    drivers = drivers.map((d) {
+      if (d.driverId == driverId) {
+        final updated = d.copyWith(
+          licenseNumber: licenseNumber.trim().isEmpty ? d.licenseNumber : licenseNumber.trim().toUpperCase(),
+          aadhaarNumber: (aadhaarNumber ?? '').trim().isEmpty ? d.aadhaarNumber : aadhaarNumber!.trim(),
+          licenseExpiryDate: expiryDate,
+          licenseDocumentUrl: dlF ?? d.licenseDocumentUrl,
+          dlFrontImage: dlF ?? d.dlFrontImage,
+          dlBackImage: dlB ?? d.dlBackImage,
+          aadhaarFrontImage: aadF ?? d.aadhaarFrontImage,
+          aadhaarBackImage: aadB ?? d.aadhaarBackImage,
+          approvalStatus: DriverApprovalStatus.pendingVerification,
+          clearRejection: true,
+          isShiftActive: false,
+        );
+        rfdb.syncDriverRecord(updated);
+        return updated;
+      }
+      return d;
+    }).toList();
+    notifyListeners();
+  }
+
+  void acceptRideAssignment(String rideId) {
+    rides = rides.map((r) {
+      if (r.id == rideId) {
+        final updated = r.copyWith(status: RideStatus.published, clearRejection: true, driverPhase: DriverTripPhase.assigned);
+        rfdb.syncPublishedRide(updated);
+        return updated;
+      }
+      return r;
+    }).toList();
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'Driver Accepted Assignment',
+        body: 'Ride $rideId is now PUBLISHED and open for passenger bookings.',
+        timestamp: 'Just now',
+        category: NotificationCategory.rideUpdate,
+      ),
+      ...notifications,
+    ];
+    notifyListeners();
+  }
+
+  void rejectRideAssignment(String rideId, String reason) {
+    rides = rides.map((r) {
+      if (r.id == rideId) {
+        final updated = r.copyWith(status: RideStatus.draft, driverRejectionReason: reason);
+        rfdb.syncPublishedRide(updated);
+        return updated;
+      }
+      return r;
+    }).toList();
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'Driver Rejected Assignment',
+        body: 'Ride $rideId rejected ($reason). Publisher must assign a backup approved driver.',
+        timestamp: 'Just now',
+        category: NotificationCategory.rideUpdate,
+      ),
+      ...notifications,
+    ];
+    notifyListeners();
+  }
+
+  void advanceDriverTripPhase(String rideId, DriverTripPhase phase) {
+    rides = rides.map((r) {
+      if (r.id == rideId) {
+        final newStatus = switch (phase) {
+          DriverTripPhase.tripStarted => RideStatus.ongoing,
+          DriverTripPhase.tripCompleted => RideStatus.completed,
+          _ => r.status,
+        };
+        final updated = r.copyWith(driverPhase: phase, status: newStatus);
+        rfdb.syncPublishedRide(updated);
+        return updated;
+      }
+      return r;
+    }).toList();
+
+    if (phase == DriverTripPhase.tripCompleted) {
+      bookings = bookings.map((b) => b.rideId == rideId && b.status == BookingStatus.checkedIn ? b.copyWith(status: BookingStatus.completed) : b).toList();
+      final ride = findRideById(rideId);
+      if (ride != null) {
+        final gross = ride.pricePerSeat * (ride.totalSeats - ride.availableSeats).clamp(1, 4);
+        final comm = gross * (platformConfig.platformCommissionPercent / 100.0);
+        final net = gross - comm;
+        driverEarnings = driverEarnings.copyWith(
+          totalEarnings: driverEarnings.totalEarnings + net,
+          commissionDeducted: driverEarnings.commissionDeducted + comm,
+        );
+        drivers = drivers.map((d) {
+          if (d.driverId == ride.assignedDriverId) {
+            final updatedDrv = d.copyWith(
+              completedTrips: d.completedTrips + 1,
+              totalEarningsInr: d.totalEarningsInr + net,
+            );
+            rfdb.syncDriverRecord(updatedDrv);
+            return updatedDrv;
+          }
+          return d;
+        }).toList();
+      }
+    }
+    notifyListeners();
+  }
+
+  bool verifyPassengerBoardingOtp(String bookingId, String enteredOtp) {
+    final bk = bookings.where((b) => b.id == bookingId).firstOrNull;
+    if (bk == null || bk.boardingOtp != enteredOtp.trim()) return false;
+    bookings = bookings.map((b) {
+      if (b.id == bookingId) {
+        final checked = b.copyWith(status: BookingStatus.checkedIn);
+        rfdb.syncBooking(checked);
+        return checked;
+      }
+      return b;
+    }).toList();
+    notifyListeners();
+    return true;
+  }
+
+  void reportDriverBreakdown(String rideId, String details) {
+    final ride = findRideById(rideId);
+    final drv = activeDriver;
+    final report = SafetyReport(
+      id: 'brk_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      rideId: rideId,
+      reportedByUserId: drv?.driverId ?? currentUser.id,
+      targetRole: UserRole.publisher,
+      incidentKind: IncidentKind.breakdown,
+      issueType: ReportIssueType.mechanicalBreakdown,
+      rideReference: ride != null ? '${ride.origin.city} → ${ride.destination.city} ($rideId)' : 'Ride ($rideId)',
+      description: details.trim().isEmpty ? 'Mechanical breakdown reported on highway. Backup vehicle requested.' : details.trim(),
+      status: IncidentStatus.open,
+      latitude: drv?.currentLat ?? userCurrentLocation?.latitude ?? 20.5937,
+      longitude: drv?.currentLng ?? userCurrentLocation?.longitude ?? 78.9629,
+      createdAt: 'Just now',
+    );
+    safetyReports = [report, ...safetyReports];
+    rfdb.syncSafetyReport(report);
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'Breakdown Alert Broadcasted',
+        body: 'Publisher & Admin notified for $rideId.',
+        timestamp: 'Just now',
+        category: NotificationCategory.systemNotice,
+      ),
+      ...notifications,
+    ];
+    notifyListeners();
+  }
+
+  // --- Publisher Actions & Strict Publisher-ID Isolation (Section 3.3) ---
+
+  PublisherAccount? get activePublisher =>
+      publishers.where((p) => p.publisherId == activePublisherId).firstOrNull ?? publishers.firstOrNull;
+
+  PublisherAccount createPublisherAccount({
+    required String companyName,
+    required String ownerName,
+    required String city,
+    required String phone,
+  }) {
+    final newPubId = 'PUB-${1001 + publishers.length}';
+    final acc = PublisherAccount(
+      publisherId: newPubId,
+      companyName: companyName.trim().isEmpty ? 'Fleet $newPubId' : companyName.trim(),
+      ownerName: ownerName.trim().isEmpty ? (currentUser.fullName.isEmpty ? 'Owner' : currentUser.fullName) : ownerName.trim(),
+      city: city.trim().isEmpty ? 'India' : city.trim(),
+      phone: phone.trim().isEmpty ? currentUser.phone : phone.trim(),
+    );
+    publishers = [acc, ...publishers];
+    activePublisherId = newPubId;
+    _registerManagedAccount(ManagedAccount(
+      accountId: newPubId,
+      name: acc.companyName,
+      email: currentUser.email.isNotEmpty ? currentUser.email : '${newPubId.toLowerCase()}@rideflow.in',
+      role: UserRole.publisher,
+    ));
+    rfdb.syncPublisherAccount(acc);
+    notifyListeners();
+    return acc;
+  }
+
+  PublisherAccount? findPublisherById(String rawId) {
+    final normalized = rawId.trim().toUpperCase();
+    if (normalized.isEmpty) return null;
+    return publishers.where((p) => p.publisherId.toUpperCase() == normalized).firstOrNull;
+  }
+
+  void selectActivePublisher(String publisherId) {
+    final found = findPublisherById(publisherId);
+    if (found == null) return;
+    activePublisherId = found.publisherId;
+    final pubVehs = approvedVehicles;
+    final pubDrvs = availableApprovedDrivers;
+    publishDraft = publishDraft.copyWith(
+      selectedVehicleId: pubVehs.isNotEmpty ? pubVehs.first.id : publishDraft.selectedVehicleId,
+      selectedDriverId: pubDrvs.isNotEmpty ? pubDrvs.first.driverId : '',
+    );
+    notifyListeners();
+  }
+
+  /// Strictly returns ONLY drivers registered under the active Publisher's unique Publisher ID.
+  /// Other publishers cannot see or assign drivers belonging to a different Publisher ID.
+  List<DriverRecord> get driversForActivePublisher =>
+      drivers.where((d) => d.assignedPublisherId == activePublisherId).toList();
+
+  List<DriverRecord> get availableApprovedDrivers => driversForActivePublisher
+      .where((d) => d.approvalStatus == DriverApprovalStatus.approved && d.isShiftActive && !d.isExpired)
+      .toList();
+
+  List<Vehicle> get vehiclesForActivePublisher =>
+      vehicles.where((v) => v.ownerId == activePublisherId).toList();
+
+  List<Vehicle> get approvedVehicles =>
+      vehiclesForActivePublisher.where((v) => v.approvalStatus == VehicleApprovalStatus.approved).toList();
+
+  List<Ride> get ridesForActivePublisher =>
+      rides.where((r) => r.publisherId == activePublisherId).toList();
+
+  bool reassignDriverToRide(String rideId, String newDriverId) {
+    final targetRide = rides.where((r) => r.id == rideId).firstOrNull;
+    final drv = drivers.where((d) => d.driverId == newDriverId).firstOrNull;
+    // Strict enforcement: driver MUST be Admin-approved AND belong to the exact Publisher who added/signed them up!
+    if (targetRide == null ||
+        drv == null ||
+        drv.assignedPublisherId != targetRide.publisherId ||
+        drv.approvalStatus != DriverApprovalStatus.approved) {
+      return false;
+    }
+    rides = rides.map((r) {
+      if (r.id == rideId) {
+        final updated = r.copyWith(
+          assignedDriverId: drv.driverId,
+          driver: r.driver.copyWith(
+            id: drv.driverId,
+            firstName: drv.fullName.split(' ').first,
+            lastName: drv.fullName.split(' ').skip(1).join(' '),
+            phone: drv.phone,
+          ),
+          status: RideStatus.awaitingDriver,
+          clearRejection: true,
+        );
+        rfdb.syncPublishedRide(updated);
+        return updated;
+      }
+      return r;
+    }).toList();
+    notifyListeners();
+    return true;
+  }
+
+  void addVehicleWithCompliance({
+    required String make,
+    required String model,
+    required String color,
+    required String plate,
+    required String rcNumber,
+    required String insuranceExpiry,
+    required String pucExpiry,
+    CarType carType = CarType.sedan,
+    int totalPassengerSeats = 4,
+    int year = 2025,
+  }) {
+    final added = Vehicle(
+      id: _nextId('veh'),
+      ownerId: activePublisherId,
+      make: make.trim().isEmpty ? 'Maruti Suzuki' : make.trim(),
+      model: model.trim().isEmpty ? 'Ertiga' : model.trim(),
+      year: year,
+      color: color.trim().isEmpty ? 'Pearl White' : color.trim(),
+      licensePlate: plate.trim().isEmpty ? 'MH 02 XY 1024' : plate.trim().toUpperCase(),
+      carType: carType,
+      totalPassengerSeats: totalPassengerSeats,
+      approvalStatus: VehicleApprovalStatus.pendingApproval, // Mandatory Admin review!
+      rcNumber: rcNumber.trim().isEmpty ? 'RC-MH02-2025-1024' : rcNumber.trim(),
+      insuranceExpiry: insuranceExpiry.trim().isEmpty ? '2027-12-31' : insuranceExpiry.trim(),
+      pucExpiry: pucExpiry.trim().isEmpty ? '2027-06-30' : pucExpiry.trim(),
+    );
+    vehicles = [added, ...vehicles];
+    rfdb.syncVehicle(added);
+    notifyListeners();
+  }
+
+  /// Publisher Flow: Rejection Notice -> Fix issues, re-submit RC/Insurance/PUC -> pending_approval
+  void resubmitVehicleCompliance({
+    required String vehicleId,
+    required String rcNumber,
+    required String insuranceExpiry,
+    required String pucExpiry,
+  }) {
+    vehicles = vehicles.map((v) {
+      if (v.id == vehicleId) {
+        final updated = v.copyWith(
+          rcNumber: rcNumber.trim().isEmpty ? v.rcNumber : rcNumber.trim(),
+          insuranceExpiry: insuranceExpiry.trim().isEmpty ? v.insuranceExpiry : insuranceExpiry.trim(),
+          pucExpiry: pucExpiry.trim().isEmpty ? v.pucExpiry : pucExpiry.trim(),
+          approvalStatus: VehicleApprovalStatus.pendingApproval,
+          clearRejection: true,
+        );
+        rfdb.syncVehicle(updated);
+        return updated;
+      }
+      return v;
+    }).toList();
+    notifyListeners();
+  }
+
+  void setDefaultVehicle(String vehicleId) {
+    vehicles = vehicles.map((v) => v.copyWith(isDefault: v.id == vehicleId)).toList();
+    notifyListeners();
+  }
+
+  void updatePublishDraft(PublishRideDraft Function(PublishRideDraft) update) {
+    publishDraft = update(publishDraft);
+    notifyListeners();
+  }
+
+  Future<Ride> publishRide() async {
+    if (activePublisher == null) {
+      throw StateError('Create a Publisher Fleet Account first before publishing a ride.');
+    }
+    final vehicle = approvedVehicles.where((v) => v.id == publishDraft.selectedVehicleId).firstOrNull ??
+        approvedVehicles.firstOrNull;
+    if (vehicle == null) {
+      throw StateError('No Admin-approved vehicle registered under Publisher ID $activePublisherId.');
+    }
+    final drvRec = availableApprovedDrivers.where((d) => d.driverId == publishDraft.selectedDriverId).firstOrNull ??
+        availableApprovedDrivers.firstOrNull;
+    if (drvRec == null) {
+      throw StateError('No Admin-approved online driver registered under Publisher ID $activePublisherId.');
+    }
+    final routeEst = locationService.estimateRoute(publishDraft.origin, publishDraft.destination);
+    final driverProfile = UserProfile(
+      id: drvRec.driverId,
+      firstName: drvRec.fullName.split(' ').first,
+      lastName: drvRec.fullName.split(' ').skip(1).join(' '),
+      email: '${drvRec.driverId}@rideflow.in',
+      phone: drvRec.phone,
+      city: drvRec.homeTerminal,
+      role: UserRole.driver,
+      rating: drvRec.rating,
+      ridesPublished: drvRec.completedTrips,
+    );
+
+    final newRide = Ride(
+      id: _nextId('ride'),
+      publisherId: activePublisherId,
+      assignedDriverId: drvRec.driverId,
+      driver: driverProfile,
+      vehicle: vehicle,
+      origin: publishDraft.origin,
+      destination: publishDraft.destination,
+      intermediateStops: publishDraft.intermediateStop.trim().isNotEmpty
+          ? [
+              LocationPoint(
+                name: publishDraft.intermediateStop.trim(),
+                address: publishDraft.intermediateStop.trim(),
+                city: publishDraft.intermediateStop.trim(),
+                latitude: (publishDraft.origin.latitude + publishDraft.destination.latitude) / 2,
+                longitude: (publishDraft.origin.longitude + publishDraft.destination.longitude) / 2,
+              )
+            ]
+          : [],
+      departureDate: publishDraft.date,
+      departureTime: publishDraft.departureTime,
+      arrivalTime: '12:00 PM',
+      durationText: routeEst.durationText,
+      distanceKm: routeEst.distanceKm,
+      pricePerSeat: publishDraft.pricePerSeat,
+      totalSeats: publishDraft.seatsAvailable,
+      availableSeats: publishDraft.seatsAvailable,
+      seats: defaultSeatLayout(totalPassengerSeats: publishDraft.seatsAvailable, bookedCount: 0),
+      status: RideStatus.awaitingDriver, // Spec: awaiting_driver until assigned Driver accepts!
+      bookingMode: publishDraft.bookingMode,
+      preferences: publishDraft.preferences,
+      tripNote: publishDraft.tripNote,
+      isRecurring: publishDraft.isRecurring,
+      returnTripAvailable: publishDraft.returnTripAvailable,
+    );
+    rides = [newRide, ...rides];
+    driverEarnings = driverEarnings.copyWith(
+      activeRidesCount: driverEarnings.activeRidesCount + 1,
+      upcomingRidesCount: driverEarnings.upcomingRidesCount + 1,
+    );
+    rfdb.syncPublishedRide(newRide);
+    notifyListeners();
+    return newRide;
+  }
+
+  void updateRide(Ride updated) {
+    rides = rides.map((r) => r.id == updated.id ? updated : r).toList();
+    rfdb.syncPublishedRide(updated);
+    notifyListeners();
+  }
+
+  void cancelRide(String rideId, String reason) {
+    rides = rides.map((r) => r.id == rideId ? r.copyWith(status: RideStatus.cancelled) : r).toList();
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'Ride Cancelled',
+        body: 'Passengers notified ($reason) and automatic 100% ₹ refunds initiated.',
+        timestamp: 'Just now',
+        category: NotificationCategory.rideUpdate,
+      ),
+      ...notifications,
+    ];
+    notifyListeners();
+  }
+
+  void completeRide(String rideId) => advanceDriverTripPhase(rideId, DriverTripPhase.tripCompleted);
+
+  // --- Admin Operations, Audit Logs, Disputes & Rules Engine (Section 3.4) ---
+
+  void _appendAudit(String actionTaken, String targetId, String reasonNote) {
+    final log = AdminAuditLog(
+      logId: 'log_${DateTime.now().millisecondsSinceEpoch % 100000}',
+      adminUserId: 'admin_root',
+      actionTaken: actionTaken,
+      targetEntityId: targetId,
+      reasonNote: reasonNote,
+      timestamp: 'Just now',
+    );
+    adminAuditLogs = [log, ...adminAuditLogs];
+    rfdb.syncAdminAuditLog(log);
+  }
+
+  void adminApproveDriver(String driverId) {
+    drivers = drivers.map((d) {
+      if (d.driverId == driverId) {
+        final u = d.copyWith(approvalStatus: DriverApprovalStatus.approved, clearRejection: true);
+        rfdb.syncDriverRecord(u);
+        return u;
+      }
+      return d;
+    }).toList();
+    _appendAudit('APPROVE_DRIVER', driverId, 'Driving Licence verified & approved.');
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'Driver KYC Approved',
+        body: 'Driver $driverId has been approved by Admin and can now toggle shift online.',
+        timestamp: 'Just now',
+        category: NotificationCategory.systemNotice,
+      ),
+      ...notifications,
+    ];
+    notifyListeners();
+  }
+
+  void adminRejectDriver(String driverId, String reason) {
+    drivers = drivers.map((d) {
+      if (d.driverId == driverId) {
+        final u = d.copyWith(approvalStatus: DriverApprovalStatus.rejected, rejectionReason: reason, isShiftActive: false);
+        rfdb.syncDriverRecord(u);
+        return u;
+      }
+      return d;
+    }).toList();
+    _appendAudit('REJECT_DRIVER', driverId, reason);
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'Driver Verification Failed — Fix Required',
+        body: 'Driver $driverId rejected ($reason). Please re-upload Driving Licence.',
+        timestamp: 'Just now',
+        category: NotificationCategory.systemNotice,
+      ),
+      ...notifications,
+    ];
+    notifyListeners();
+  }
+
+  void adminSuspendDriver(String driverId, String reason) {
+    drivers = drivers.map((d) {
+      if (d.driverId == driverId) {
+        final u = d.copyWith(approvalStatus: DriverApprovalStatus.suspended, rejectionReason: reason, isShiftActive: false);
+        rfdb.syncDriverRecord(u);
+        return u;
+      }
+      return d;
+    }).toList();
+    _appendAudit('SUSPEND_DRIVER', driverId, reason);
+    notifyListeners();
+  }
+
+  void adminApproveVehicle(String vehicleId) {
+    vehicles = vehicles.map((v) {
+      if (v.id == vehicleId) {
+        final u = v.copyWith(approvalStatus: VehicleApprovalStatus.approved, clearRejection: true);
+        rfdb.syncVehicle(u);
+        return u;
+      }
+      return v;
+    }).toList();
+    _appendAudit('APPROVE_VEHICLE', vehicleId, 'RC, Insurance & PUC verified.');
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'Vehicle Added to Active Fleet',
+        body: 'Vehicle $vehicleId passed Admin compliance audit and can now be assigned to trips.',
+        timestamp: 'Just now',
+        category: NotificationCategory.systemNotice,
+      ),
+      ...notifications,
+    ];
+    notifyListeners();
+  }
+
+  void adminRejectVehicle(String vehicleId, String reason) {
+    vehicles = vehicles.map((v) {
+      if (v.id == vehicleId) {
+        final u = v.copyWith(approvalStatus: VehicleApprovalStatus.rejected, rejectionReason: reason);
+        rfdb.syncVehicle(u);
+        return u;
+      }
+      return v;
+    }).toList();
+    _appendAudit('REJECT_VEHICLE', vehicleId, reason);
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'Vehicle Rejected — Resubmit Compliance Docs',
+        body: 'Vehicle $vehicleId rejected ($reason). Fix RC/Insurance/PUC and re-submit.',
+        timestamp: 'Just now',
+        category: NotificationCategory.systemNotice,
+      ),
+      ...notifications,
+    ];
+    notifyListeners();
+  }
+
+  void adminToggleAccountSuspension(String accountId) {
+    ManagedAccount? target;
+    managedAccounts = managedAccounts.map((a) {
+      if (a.accountId == accountId) {
+        target = a.copyWith(isSuspended: !a.isSuspended);
+        return target!;
+      }
+      return a;
+    }).toList();
+    if (target != null) {
+      _appendAudit(
+        target!.isSuspended ? 'SUSPEND_ACCOUNT' : 'REACTIVATE_ACCOUNT',
+        accountId,
+        target!.isSuspended ? 'Account suspended by Admin permissions console.' : 'Account access restored by Admin.',
+      );
+    }
+    notifyListeners();
+  }
+
+  void adminToggleModeratorRole(String accountId) {
+    ManagedAccount? target;
+    managedAccounts = managedAccounts.map((a) {
+      if (a.accountId == accountId) {
+        target = a.copyWith(isModerator: !a.isModerator);
+        return target!;
+      }
+      return a;
+    }).toList();
+    if (target != null) {
+      _appendAudit(
+        'UPDATE_ROLE_PERMISSION',
+        accountId,
+        target!.isModerator ? 'Granted Moderator permissions.' : 'Revoked Moderator permissions.',
+      );
+    }
+    notifyListeners();
+  }
+
+  void adminResolveIncident(String reportId, String resolutionNote) {
+    safetyReports = safetyReports.map((r) {
+      if (r.id == reportId) {
+        final u = r.copyWith(status: IncidentStatus.resolved);
+        rfdb.syncSafetyReport(u);
+        return u;
+      }
+      return r;
+    }).toList();
+    _appendAudit('RESOLVE_INCIDENT', reportId, resolutionNote);
+    notifyListeners();
+  }
+
+  void adminApproveManualRefund(String bookingId) {
+    bookings = bookings.map((b) => b.id == bookingId ? b.copyWith(status: BookingStatus.refunded) : b).toList();
+    _appendAudit('MANUAL_REFUND_OVERRIDE', bookingId, 'Admin approved 100% INR refund override.');
+    notifyListeners();
+  }
+
+  void adminUpdatePlatformConfig(PlatformConfig updated) {
+    platformConfig = updated;
+    _appendAudit(
+      'UPDATE_COMMISSION_RULES',
+      'platform_config',
+      'Commission ${updated.platformCommissionPercent.toStringAsFixed(1)}%, GST ${updated.gstPercent.toStringAsFixed(1)}%, Base ₹${updated.baseRatePerKmInr.toStringAsFixed(1)}/km, Surge Cap ${updated.surgeCapMultiplier.toStringAsFixed(1)}x, Fare ₹${updated.minFareInr.round()}–₹${updated.maxFareInr.round()}',
+    );
+    notifyListeners();
+  }
+
+  String generateFinancialCsvExport() {
+    final buf = StringBuffer('TransactionID,BookingID,Route,Method,Type,AmountINR,Status,Date\n');
+    for (final t in transactions) {
+      buf.writeln('${t.id},${t.bookingId},"${t.title}",${t.paymentMethod.label},${t.type.name},${t.amount.toStringAsFixed(2)},${t.status.label},"${t.date}"');
+    }
+    _appendAudit('EXPORT_FINANCIAL_CSV', 'transactions', 'Exported ${transactions.length} INR ledger records for Google Sheets audit.');
+    notifyListeners();
+    return buf.toString();
+  }
+
+  // --- Passenger Search, Booking & Payments (Section 3.1) ---
+
+  List<Ride> get filteredRides => FareCalculator.filterAndSort(rides, searchQuery);
+
+  Ride? findRideById(String rideId) => rides.where((r) => r.id == rideId).firstOrNull;
+
+  static final Ride _emptyPlaceholderRide = Ride(
+    id: '',
+    publisherId: '',
+    assignedDriverId: '',
+    driver: const UserProfile(id: '', firstName: 'No', lastName: 'Driver', email: '', phone: '', city: ''),
+    vehicle: const Vehicle(id: '', ownerId: '', make: '-', model: '-', year: 2025, color: '-', licensePlate: '-'),
+    origin: LocationService.curatedIndianPlaces.first,
+    destination: LocationService.curatedIndianPlaces[2],
+    departureDate: '',
+    departureTime: '',
+    arrivalTime: '',
+    durationText: '',
+    distanceKm: 0,
+    pricePerSeat: 0,
+    totalSeats: 0,
+    availableSeats: 0,
+  );
+
+  Ride getRideById(String rideId) => findRideById(rideId) ?? rides.firstOrNull ?? _emptyPlaceholderRide;
+
+  Future<LocationPoint?> requestLocationPermissionAndFetch({bool applyAsOrigin = false}) async {
+    if (isLocatingUser) return userCurrentLocation;
+    isLocatingUser = true;
+    locationStatusMessage = null;
+    notifyListeners();
+
+    final res = await locationService.requestAndFetchCurrentLocation();
+    locationPermission = res.state;
+    locationStatusMessage = res.message;
+    if (res.location != null) {
+      userCurrentLocation = res.location;
+      if (applyAsOrigin) {
+        searchQuery = searchQuery.copyWith(origin: res.location);
+      }
+      // Immediately re-sort curated nearby Indian places closest to user's GPS
+      placeSuggestions = locationService.filterLocalInstant(
+        '',
+        biasLat: res.location!.latitude,
+        biasLng: res.location!.longitude,
+      );
+    }
+    isLocatingUser = false;
+    notifyListeners();
+    return userCurrentLocation;
+  }
+
+  Future<void> openAppLocationSettings() => locationService.openAppLocationSettings();
+
+  void swapOriginAndDestination() {
+    final oldOrigin = searchQuery.origin;
+    final oldDest = searchQuery.destination;
+    searchQuery = searchQuery.copyWith(origin: oldDest, destination: oldOrigin);
+    notifyListeners();
+  }
+
+  Future<void> searchPlaces(String query) async {
+    final seq = ++_searchSeq;
+    final biasLat = userCurrentLocation?.latitude;
+    final biasLng = userCurrentLocation?.longitude;
+
+    // 1. Zero-latency local Indian autofill first
+    placeSuggestions = locationService.filterLocalInstant(query, biasLat: biasLat, biasLng: biasLng);
+    if (query.trim().length < 2) {
+      isSearchingPlaces = false;
+      notifyListeners();
+      return;
+    }
+
+    isSearchingPlaces = true;
+    notifyListeners();
+
+    // 2. Live India-biased Photon + Nominatim autocomplete
+    final live = await locationService.searchPlaces(query, biasLat: biasLat, biasLng: biasLng);
+    if (seq != _searchSeq) return; // Discard stale response from an earlier keystroke
+    placeSuggestions = live;
+    isSearchingPlaces = false;
+    notifyListeners();
+  }
+
+  void selectOrigin(LocationPoint point) {
+    searchQuery = searchQuery.copyWith(origin: point);
+    notifyListeners();
+  }
+
+  Future<void> selectOriginLatLng(double lat, double lng) async {
+    final resolved = await locationService.reverseGeocode(lat, lng);
+    searchQuery = searchQuery.copyWith(origin: resolved);
+    notifyListeners();
+  }
+
+  void selectDestination(LocationPoint point) {
+    searchQuery = searchQuery.copyWith(destination: point);
+    notifyListeners();
+  }
+
+  Future<void> selectDestinationLatLng(double lat, double lng) async {
+    final resolved = await locationService.reverseGeocode(lat, lng);
+    searchQuery = searchQuery.copyWith(destination: resolved);
+    notifyListeners();
+  }
+
+  void selectPopularRoute(PopularRoute route) {
+    searchQuery = searchQuery.copyWith(origin: route.origin, destination: route.destination);
+    notifyListeners();
+  }
+
+  void updateDateAndTime(String date, TimePreference pref) {
+    searchQuery = searchQuery.copyWith(date: date, timePreference: pref);
+    notifyListeners();
+  }
+
+  void updatePassengerCount(int count, bool infantSeat, bool extraLuggage) {
+    searchQuery = searchQuery.copyWith(passengerCount: count.clamp(1, 4), infantSeat: infantSeat, extraLuggage: extraLuggage);
+    notifyListeners();
+  }
+
+  void updateFilter(SearchFilter filter) {
+    searchQuery = searchQuery.copyWith(filter: filter);
+    notifyListeners();
+  }
+
+  void updateSort(SortOption sort) {
+    searchQuery = searchQuery.copyWith(sortOption: sort);
+    notifyListeners();
+  }
+
+  void resetSelectedSeatsForRide(Ride ride) {
+    final avail = ride.seats.where((s) => s.status == SeatStatus.available).toList();
+    selectedSeatIds = avail.isNotEmpty ? {avail.first.seatId} : {};
+    notifyListeners();
+  }
+
+  void toggleSeat(String seatId) {
+    if (selectedSeatIds.contains(seatId)) {
+      if (selectedSeatIds.length > 1) selectedSeatIds = {...selectedSeatIds}..remove(seatId);
+    } else {
+      selectedSeatIds = {...selectedSeatIds, seatId};
+    }
+    notifyListeners();
+  }
+
+  Future<Booking> createBooking({
+    required String rideId,
+    required List<String> seatIds,
+    required String pickupNote,
+    required String messageToDriver,
+  }) async {
+    final ride = getRideById(rideId);
+    final chosen = seatIds.isEmpty ? ['P1'] : seatIds;
+    final fare = FareCalculator.calculate(
+      pricePerSeat: ride.pricePerSeat,
+      seatCount: chosen.length,
+      commissionPercent: platformConfig.platformCommissionPercent,
+      gstPercent: platformConfig.gstPercent,
+    );
+    final id = _nextId('bk');
+    final otp = (1000 + Random().nextInt(9000)).toString();
+    // Passenger Flow: Checkout & Payment must succeed before Booking Confirmed & Boarding OTP issued
+    const status = BookingStatus.pendingPayment;
+    final booking = Booking(
+      id: id,
+      rideId: ride.id,
+      ride: ride,
+      passengerId: currentUser.id,
+      passengerName: currentUser.fullName,
+      passengerPhone: currentUser.phone,
+      passengerRating: currentUser.rating,
+      seatIds: chosen,
+      pickupNote: pickupNote,
+      messageToDriver: messageToDriver,
+      seatPriceTotal: fare.seatSubtotal,
+      platformFee: fare.platformFee,
+      discount: fare.promoDiscount,
+      taxAmount: fare.taxAmount,
+      totalAmount: fare.totalAmount,
+      status: status,
+      boardingOtp: otp,
+      passCode: 'RF-${id.substring(id.length - 5).toUpperCase()}',
+    );
+    bookings = [booking, ...bookings];
+    activeBooking = booking;
+    rfdb.syncBooking(booking);
+    notifyListeners();
+    return booking;
+  }
+
+  void approveBooking(String bookingId) {
+    bookings = bookings.map((b) => b.id == bookingId ? b.copyWith(status: BookingStatus.confirmed) : b).toList();
+    if (activeBooking?.id == bookingId) {
+      activeBooking = activeBooking?.copyWith(status: BookingStatus.confirmed);
+    }
+    notifyListeners();
+  }
+
+  void declineBooking(String bookingId) {
+    bookings = bookings.map((b) => b.id == bookingId ? b.copyWith(status: BookingStatus.declined) : b).toList();
+    notifyListeners();
+  }
+
+  void setPaymentMethod(PaymentMethodType method) {
+    selectedPaymentMethod = method;
+    notifyListeners();
+  }
+
+  void setSimulatePaymentFailure(bool value) {
+    simulatePaymentFailure = value;
+    notifyListeners();
+  }
+
+  Future<bool> processPayment() async {
+    await Future.delayed(const Duration(milliseconds: 1400));
+    final bk = activeBooking ?? bookings.firstOrNull;
+    if (bk == null) return false;
+    final txnId = 'TXN-${DateTime.now().millisecondsSinceEpoch % 1000000}';
+    final dateLabel = _todayLabel();
+    if (simulatePaymentFailure) {
+      lastPaymentResult = PaymentResult(
+        isSuccess: false,
+        transactionId: txnId,
+        amount: bk.totalAmount,
+        method: selectedPaymentMethod,
+        timestamp: dateLabel,
+        errorMessage: 'UPI / Razorpay authorization declined by bank. Please retry or choose another method.',
+      );
+      simulatePaymentFailure = false;
+      notifyListeners();
+      return false;
+    }
+
+    lastPaymentResult = PaymentResult(
+      isSuccess: true,
+      transactionId: txnId,
+      amount: bk.totalAmount,
+      method: selectedPaymentMethod,
+      timestamp: dateLabel,
+    );
+    bookings = bookings.map((b) => b.id == bk.id ? b.copyWith(status: BookingStatus.confirmed) : b).toList();
+    activeBooking = bk.copyWith(status: BookingStatus.confirmed);
+    final txn = PaymentTransaction(
+      id: txnId,
+      bookingId: bk.id,
+      title: '${bk.ride.origin.city} → ${bk.ride.destination.city}',
+      subtitle: '${bk.ride.driver.fullName} • ${bk.seatIds.length} Seat(s) • OTP ${bk.boardingOtp}',
+      date: dateLabel,
+      amount: bk.totalAmount,
+      paymentMethod: selectedPaymentMethod,
+      status: TransactionStatus.completed,
+      type: TransactionType.payment,
+    );
+    transactions = [txn, ...transactions];
+    rfdb.syncPayment(txn);
+    notifyListeners();
+    return true;
+  }
+
+  RefundDetail? cancelActiveBooking(CancellationReason reason, {int hoursBeforeDeparture = 36}) {
+    final bk = activeBooking ?? bookings.firstOrNull;
+    if (bk == null) return null;
+    final calc = FareCalculator.calculateRefund(
+      originalTotal: bk.totalAmount,
+      platformFee: bk.platformFee,
+      hoursBeforeDeparture: hoursBeforeDeparture,
+    );
+    final refundId = 'RFD-${DateTime.now().millisecondsSinceEpoch % 1000000}';
+    final dateLabel = _todayLabel();
+    bookings = bookings
+        .map((b) => b.id == bk.id
+            ? b.copyWith(
+                status: BookingStatus.cancelledRefundRequested,
+                cancellationReason: reason.label,
+                cancelledHoursBeforeDeparture: hoursBeforeDeparture,
+              )
+            : b)
+        .toList();
+    final detail = RefundDetail(
+      transactionId: refundId,
+      bookingId: bk.id,
+      originalFare: bk.totalAmount,
+      cancellationFee: calc.cancellationFee,
+      refundAmount: calc.refundAmount,
+      policyTierLabel: calc.tierLabel,
+      paymentMethodLabel: selectedPaymentMethod.subtitle,
+      timeline: [
+        RefundStep(title: 'cancelled_refund_requested', subtitle: 'Reason: ${reason.label}', timestamp: 'Just now', isCompleted: true),
+        RefundStep(title: 'refund_processing', subtitle: 'Tier: ${calc.tierLabel}', timestamp: 'Just now', isCompleted: true),
+        RefundStep(title: 'refunded', subtitle: 'Crediting to ${selectedPaymentMethod.label}', timestamp: 'Processing', isCompleted: false),
+      ],
+    );
+    activeRefund = detail;
+    final txn = PaymentTransaction(
+      id: refundId,
+      bookingId: bk.id,
+      title: '${bk.ride.origin.city} → ${bk.ride.destination.city}',
+      subtitle: '${reason.label} (${calc.tierLabel})',
+      date: dateLabel,
+      amount: calc.refundAmount,
+      paymentMethod: selectedPaymentMethod,
+      status: TransactionStatus.pending,
+      type: TransactionType.refund,
+    );
+    transactions = [txn, ...transactions];
+    rfdb.syncPayment(txn, refundAmount: calc.refundAmount, refundStatus: 'REFUND_PROCESSING');
+    notifyListeners();
+    return detail;
+  }
+
+  RefundDetail getRefundDetail(String txnId) {
+    if (activeRefund?.transactionId == txnId) return activeRefund!;
+    final txn = transactions.where((t) => t.id == txnId).firstOrNull;
+    final amt = txn?.amount ?? 0.0;
+    return RefundDetail(
+      transactionId: txnId,
+      bookingId: txn?.bookingId ?? '-',
+      originalFare: amt,
+      cancellationFee: 0.0,
+      refundAmount: amt,
+      paymentMethodLabel: txn?.paymentMethod.subtitle ?? 'UPI / Razorpay',
+      timeline: [
+        RefundStep(title: 'cancelled_refund_requested', subtitle: 'Submitted via RideFlow app', timestamp: txn?.date ?? _todayLabel(), isCompleted: txn != null),
+        RefundStep(title: 'refund_processing', subtitle: 'Tiered policy verified', timestamp: txn?.date ?? _todayLabel(), isCompleted: txn != null),
+        RefundStep(title: 'refunded', subtitle: 'Credited back to original UPI / card', timestamp: txn?.status == TransactionStatus.completed ? 'Completed' : 'Pending', isCompleted: txn?.status == TransactionStatus.completed),
+      ],
+    );
+  }
+
+  // --- Communication, Reviews & Safety ---
+
+  List<ChatMessage> messagesForThread(String threadId) => messagesByThread[threadId] ?? [];
+
+  ChatThread openOrCreateThread(String participantId, String participantName, String rideSummary) {
+    final existing = chatThreads.where((t) => t.participantId == participantId).firstOrNull;
+    if (existing != null) return existing;
+    final parts = participantName.split(' ').where((p) => p.isNotEmpty).toList();
+    final initials = parts.map((e) => e[0]).take(2).join().toUpperCase();
+    final created = ChatThread(
+      id: 'th_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      participantId: participantId,
+      participantName: '$participantName (Masked)',
+      participantInitials: initials.isEmpty ? 'RF' : initials,
+      rideSummary: rideSummary,
+      lastMessage: 'Masked chat channel active',
+      lastTimestamp: 'Now',
+    );
+    chatThreads = [created, ...chatThreads];
+    notifyListeners();
+    return created;
+  }
+
+  void sendMessage(String threadId, String content) {
+    if (content.trim().isEmpty) return;
+    final msg = ChatMessage(
+      id: 'm_${DateTime.now().millisecondsSinceEpoch % 100000}',
+      threadId: threadId,
+      senderId: currentUser.id,
+      content: content.trim(),
+      timestamp: 'Now',
+      isFromCurrentUser: true,
+    );
+    messagesByThread = {
+      ...messagesByThread,
+      threadId: [...(messagesByThread[threadId] ?? []), msg],
+    };
+    chatThreads = chatThreads
+        .map((t) => t.id == threadId ? t.copyWith(lastMessage: content.trim(), lastTimestamp: 'Now', unreadCount: 0) : t)
+        .toList();
+    rfdb.syncChatMessage(threadId, msg);
+    notifyListeners();
+  }
+
+  void markNotificationRead(String id) {
+    notifications = notifications.map((n) => n.id == id ? n.copyWith(isRead: true) : n).toList();
+    notifyListeners();
+  }
+
+  void markAllNotificationsRead() {
+    notifications = notifications.map((n) => n.copyWith(isRead: true)).toList();
+    notifyListeners();
+  }
+
+  void createRideAlert(String origin, String destination, double maxPrice) {
+    final alert = RideAlert(
+      id: 'al_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      originCity: origin.trim().isEmpty ? 'Mumbai' : origin.trim(),
+      destinationCity: destination.trim().isEmpty ? 'Pune' : destination.trim(),
+      dateLabel: 'Flexible Dates',
+      maxPrice: maxPrice,
+    );
+    rideAlerts = [alert, ...rideAlerts];
+    notifyListeners();
+  }
+
+  void toggleRideAlert(String id, bool active) {
+    rideAlerts = rideAlerts.map((a) => a.id == id ? a.copyWith(isActive: active) : a).toList();
+    notifyListeners();
+  }
+
+  void deleteRideAlert(String id) {
+    rideAlerts = rideAlerts.where((a) => a.id != id).toList();
+    notifyListeners();
+  }
+
+  void updateProfile(UserProfile updated) {
+    currentUser = updated;
+    rfdb.syncUserProfile(updated);
+    notifyListeners();
+  }
+
+  void submitReview({required int rating, required List<String> tags, required String comment, String? privateNote}) {
+    final targetId = activeBooking?.ride.assignedDriverId ?? activeDriver?.driverId ?? 'driver';
+    final rev = Review(
+      id: 'rev_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      targetUserId: targetId,
+      reviewerName: currentUser.fullName.isEmpty ? 'Passenger' : currentUser.fullName,
+      reviewerInitials: currentUser.initials,
+      rating: rating.clamp(1, 5),
+      dateLabel: 'Just now',
+      tags: tags,
+      comment: comment.trim().isEmpty ? 'Great intercity ride experience!' : comment.trim(),
+      privateNote: privateNote?.trim().isEmpty == true ? null : privateNote?.trim(),
+    );
+    reviews = [rev, ...reviews];
+    rfdb.syncReview(rev);
+    notifyListeners();
+  }
+
+  void setLiveLocationShared(bool value) {
+    liveLocationShared = value;
+    notifyListeners();
+  }
+
+  void addEmergencyContact(String name, String phone) {
+    if (name.trim().isEmpty || phone.trim().isEmpty) return;
+    emergencyContacts = [
+      ...emergencyContacts,
+      EmergencyContact(
+        id: 'ec_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        name: name.trim(),
+        relationship: 'Trusted Contact',
+        phone: phone.trim(),
+      ),
+    ];
+    notifyListeners();
+  }
+
+  void triggerSos({String rideId = ''}) {
+    final ride = rideId.isNotEmpty ? findRideById(rideId) : rides.firstOrNull;
+    final lat = ride?.origin.latitude ?? userCurrentLocation?.latitude ?? 20.5937;
+    final lng = ride?.origin.longitude ?? userCurrentLocation?.longitude ?? 78.9629;
+    final sosReport = SafetyReport(
+      id: 'sos_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      rideId: ride?.id ?? '',
+      reportedByUserId: currentUser.id,
+      targetRole: UserRole.driver,
+      incidentKind: IncidentKind.sos,
+      issueType: ReportIssueType.safetyConcern,
+      rideReference: ride != null ? '${ride.origin.city} → ${ride.destination.city} (${ride.id})' : 'General SOS Alert',
+      description: 'EMERGENCY SOS triggered by ${currentUser.fullName.isEmpty ? "User" : currentUser.fullName} (User ${currentUser.id}${ride != null ? ", Driver ${ride.assignedDriverId}" : ""}).',
+      status: IncidentStatus.open,
+      latitude: lat,
+      longitude: lng,
+      createdAt: 'Just now',
+    );
+    safetyReports = [sosReport, ...safetyReports];
+    rfdb.syncSafetyReport(sosReport);
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'SOS Sent to Admin Incident Console',
+        body: 'Coordinates, Passenger ID, Driver ID & Trip ID transmitted to Admin & emergency contacts.',
+        timestamp: 'Just now',
+        category: NotificationCategory.systemNotice,
+      ),
+      ...notifications,
+    ];
+    notifyListeners();
+  }
+
+  void submitSafetyReport({
+    required ReportIssueType issueType,
+    required String rideRef,
+    required String description,
+    required String evidence,
+  }) {
+    final report = SafetyReport(
+      id: 'rep_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      reportedByUserId: currentUser.id,
+      incidentKind: IncidentKind.dispute,
+      issueType: issueType,
+      rideReference: rideRef.trim().isEmpty ? 'General Report' : rideRef.trim(),
+      description: description.trim(),
+      evidenceNote: evidence.trim(),
+      status: IncidentStatus.open,
+      createdAt: _todayLabel(),
+    );
+    safetyReports = [report, ...safetyReports];
+    rfdb.syncSafetyReport(report);
+    notifyListeners();
+  }
+}
