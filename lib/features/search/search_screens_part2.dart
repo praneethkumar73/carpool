@@ -9,7 +9,7 @@ import '../../core/theme/rideflow_visuals.dart';
 import '../../core/theme/rideflow_widgets.dart';
 import 'search_screens_part1.dart';
 
-/// Screen 18: Search Filters (INR ₹0–₹2,500)
+/// Screen 18: Search Filters (Flexible INR Price Filter)
 class SearchFiltersScreen extends ConsumerStatefulWidget {
   const SearchFiltersScreen({super.key});
 
@@ -18,6 +18,7 @@ class SearchFiltersScreen extends ConsumerStatefulWidget {
 }
 
 class _SearchFiltersScreenState extends ConsumerState<SearchFiltersScreen> {
+  static const double _sliderMax = 10000;
   late RangeValues _priceRange;
   late bool _verifiedOnly;
   LuggageSize? _luggage;
@@ -27,7 +28,7 @@ class _SearchFiltersScreenState extends ConsumerState<SearchFiltersScreen> {
   void initState() {
     super.initState();
     final f = ref.read(rideFlowProvider).searchQuery.filter;
-    _priceRange = RangeValues(f.minPrice.clamp(0, 2500), f.maxPrice.clamp(0, 2500));
+    _priceRange = RangeValues(f.minPrice.clamp(0, _sliderMax), f.maxPrice.clamp(0, _sliderMax));
     _verifiedOnly = f.verifiedDriversOnly;
     _luggage = f.luggageSize;
     _carTypes = {...f.carTypes};
@@ -49,7 +50,9 @@ class _SearchFiltersScreenState extends ConsumerState<SearchFiltersScreen> {
                   children: [
                     const Text('Price Range', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                     Text(
-                      '₹${_priceRange.start.round()} – ₹${_priceRange.end.round()}',
+                      _priceRange.end >= _sliderMax
+                          ? '₹${_priceRange.start.round()} – Any'
+                          : '₹${_priceRange.start.round()} – ₹${_priceRange.end.round()}',
                       style: const TextStyle(color: RideFlowColors.royalBlue, fontWeight: FontWeight.w700),
                     ),
                   ],
@@ -57,8 +60,8 @@ class _SearchFiltersScreenState extends ConsumerState<SearchFiltersScreen> {
                 RangeSlider(
                   values: _priceRange,
                   min: 0,
-                  max: 2500,
-                  divisions: 25,
+                  max: _sliderMax,
+                  divisions: 50,
                   activeColor: RideFlowColors.royalBlue,
                   onChanged: (v) => setState(() => _priceRange = v),
                 ),
@@ -146,7 +149,7 @@ class _SearchFiltersScreenState extends ConsumerState<SearchFiltersScreen> {
                         ref.read(rideFlowProvider).updateFilter(
                               SearchFilter(
                                 minPrice: _priceRange.start,
-                                maxPrice: _priceRange.end,
+                                maxPrice: _priceRange.end >= _sliderMax ? 100000 : _priceRange.end,
                                 verifiedDriversOnly: _verifiedOnly,
                                 luggageSize: _luggage,
                                 carTypes: _carTypes,

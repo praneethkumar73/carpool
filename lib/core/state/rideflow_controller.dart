@@ -1,24 +1,41 @@
+import 'dart:async';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../utils/validators.dart';
 import '../models/rideflow_models.dart';
 import '../services/fare_calculator.dart';
+import '../services/kyc_document_ocr_service.dart';
 import '../services/location_service.dart';
 import '../services/rfdb_backend_service.dart';
+import '../storage/rfdb_drive_client.dart';
+import '../storage/session_state_store.dart';
 
 final rideFlowProvider = ChangeNotifierProvider<RideFlowController>((ref) {
   return RideFlowController();
 });
 
 class RideFlowController extends ChangeNotifier {
-  final RfdbBackendService rfdb = RfdbBackendService();
+  final RfdbBackendService rfdb;
   final LocationService locationService = LocationService();
+  final KycDocumentOcrService kycOcrService;
+  final Set<String> _paymentsInFlight = {};
 
   bool hasCompletedOnboarding = false;
   bool isAuthenticated = false;
   UserRole activeRole = UserRole.passenger;
+  String lastRoute = '';
   String phoneForOtp = '';
+  String emailForOtp = '';
+  String otpSenderEmail = RfdbBackendService.officialSenderEmail;
+  bool emailOtpSent = false;
+  String? lastOtpError;
+
+  final Completer<void> _sessionCompleter = Completer<void>();
+  Future<void> get sessionLoaded => _sessionCompleter.future;
+  bool _hasHydrated = false;
+  bool _isHydrating = false;
+  bool _persistQueued = false;
 
   late UserProfile currentUser;
   late List<PublisherAccount> publishers;
@@ -64,9 +81,131 @@ class RideFlowController extends ChangeNotifier {
 
   String? lastSyncError;
 
-  RideFlowController() {
+  RideFlowController({
+    RfdbBackendService? rfdbService,
+    KycDocumentOcrService? kycOcrService,
+    bool autoLoadSession = true,
+  })  : rfdb = rfdbService ?? RfdbBackendService(),
+        kycOcrService = kycOcrService ?? const KycDocumentOcrService() {
     _initEmptyState();
-    _loadSession();
+    if (autoLoadSession) {
+      hydrateFromStorage();
+    } else if (!_sessionCompleter.isCompleted) {
+      _sessionCompleter.complete();
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    super.notifyListeners();
+    if (!_isHydrating && _hasHydrated) {
+      _schedulePersist();
+    }
+  }
+
+  void _schedulePersist() {
+    if (_persistQueued) return;
+    _persistQueued = true;
+    Future.microtask(() async {
+      _persistQueued = false;
+      await _saveSession();
+    });
+  }
+
+  /// Immediately flushes the full login session & workspace state to SharedPreferences
+  /// (called when app goes to background or on critical auth transitions).
+  Future<void> saveFullStateNow() => _saveSession();
+
+  /// Records the active route so returning from another app (e.g., Gmail for OTP or WhatsApp)
+  /// restores the exact screen without restarting from Splash/Login.
+  void recordRoute(String location) {
+    final loc = location.trim();
+    if (loc.isEmpty || loc == '/splash' || loc == '/onboarding' || loc == '/login' || loc == '/register') {
+      return;
+    }
+    if (loc == lastRoute) return;
+    lastRoute = loc;
+    if (_hasHydrated && !_isHydrating) {
+      _schedulePersist();
+    }
+  }
+
+  /// Resolves the best startup route for the current session state.
+  String resolveInitialRoute() {
+    if (isAuthenticated) {
+      final saved = lastRoute.trim();
+      const safeRestorePrefixes = [
+        '/otp',
+        '/phone-email-verification',
+        '/home',
+        '/driver-dashboard',
+        '/driver-portal',
+        '/admin',
+        '/vehicles',
+        '/profile',
+        '/settings',
+        '/transactions',
+        '/passenger-trips',
+        '/chat',
+        '/notifications',
+        '/safety',
+        '/help',
+        '/publish/',
+      ];
+      if (saved.isNotEmpty && safeRestorePrefixes.any((p) => saved == p || saved.startsWith(p))) {
+        return saved;
+      }
+      return routeForRole(activeRole);
+    }
+    return hasCompletedOnboarding ? '/login' : '/onboarding';
+  }
+
+  /// Hydrates the full saved session & workspace snapshot from SharedPreferences (idempotent).
+  Future<void> hydrateFromStorage() async {
+    if (_hasHydrated) return _sessionCompleter.future;
+    _isHydrating = true;
+    try {
+      final restored = await SessionStateStore.load();
+      if (restored != null) {
+        hasCompletedOnboarding = restored.hasCompletedOnboarding;
+        isAuthenticated = restored.isAuthenticated;
+        activeRole = restored.activeRole;
+        lastRoute = restored.lastRoute;
+        phoneForOtp = restored.phoneForOtp;
+        emailForOtp = restored.emailForOtp;
+        otpSenderEmail = restored.otpSenderEmail;
+        emailOtpSent = restored.emailOtpSent;
+        currentUser = restored.currentUser;
+        activePublisherId = restored.activePublisherId;
+        publishers = List<PublisherAccount>.from(restored.publishers);
+        activeDriverId = restored.activeDriverId;
+        drivers = List<DriverRecord>.from(restored.drivers);
+        vehicles = List<Vehicle>.from(restored.vehicles);
+        rides = List<Ride>.from(restored.rides);
+        bookings = List<Booking>.from(restored.bookings);
+        activeBooking = restored.activeBookingId != null
+            ? bookings.where((b) => b.id == restored.activeBookingId).firstOrNull
+            : bookings.firstOrNull;
+        transactions = List<PaymentTransaction>.from(restored.transactions);
+        safetyReports = List<SafetyReport>.from(restored.safetyReports);
+        adminAuditLogs = List<AdminAuditLog>.from(restored.adminAuditLogs);
+        managedAccounts = List<ManagedAccount>.from(restored.managedAccounts);
+        notifications = List<AppNotification>.from(restored.notifications);
+        platformConfig = restored.platformConfig;
+      }
+    } catch (e) {
+      debugPrint('[RideFlowController] Session hydration error: $e');
+    } finally {
+      _hasHydrated = true;
+      _isHydrating = false;
+      if (!_sessionCompleter.isCompleted) {
+        _sessionCompleter.complete();
+      }
+      super.notifyListeners();
+    }
+    if (rfdb.isDriveConnected) {
+      _trackBgSync(refreshFromDrive());
+    }
   }
 
   /// Hydrates core records (publishers, managed accounts, drivers, vehicles) from `rideflow.rfdb` on Google Drive.
@@ -128,29 +267,34 @@ class RideFlowController extends ChangeNotifier {
     });
   }
 
-  Future<void> _loadSession() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      hasCompletedOnboarding = prefs.getBool('rf_onboarding') ?? false;
-      isAuthenticated = prefs.getBool('rf_authenticated') ?? false;
-      final savedRole = prefs.getString('rf_role');
-      if (savedRole != null) {
-        activeRole = UserRole.values.where((r) => r.name == savedRole).firstOrNull ?? UserRole.passenger;
-      }
-      notifyListeners();
-    } catch (_) {}
-    if (rfdb.isDriveConnected) {
-      _trackBgSync(refreshFromDrive());
-    }
-  }
-
   Future<void> _saveSession() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('rf_onboarding', hasCompletedOnboarding);
-      await prefs.setBool('rf_authenticated', isAuthenticated);
-      await prefs.setString('rf_role', activeRole.name);
-    } catch (_) {}
+    await SessionStateStore.save(
+      PersistedAppState(
+        hasCompletedOnboarding: hasCompletedOnboarding,
+        isAuthenticated: isAuthenticated,
+        activeRole: activeRole,
+        lastRoute: lastRoute,
+        phoneForOtp: phoneForOtp,
+        emailForOtp: emailForOtp,
+        otpSenderEmail: otpSenderEmail,
+        emailOtpSent: emailOtpSent,
+        currentUser: currentUser,
+        activePublisherId: activePublisherId,
+        publishers: publishers,
+        activeDriverId: activeDriverId,
+        drivers: drivers,
+        vehicles: vehicles,
+        rides: rides,
+        bookings: bookings,
+        activeBookingId: activeBooking?.id,
+        transactions: transactions,
+        safetyReports: safetyReports,
+        adminAuditLogs: adminAuditLogs,
+        managedAccounts: managedAccounts,
+        notifications: notifications,
+        platformConfig: platformConfig,
+      ),
+    );
   }
 
   String routeForRole(UserRole role) {
@@ -310,7 +454,13 @@ class RideFlowController extends ChangeNotifier {
       email: cleanEmail.isNotEmpty ? cleanEmail : currentUser.email,
       phone: (authRes.phone ?? '').isNotEmpty ? authRes.phone : currentUser.phone,
       city: (authRes.city ?? '').isNotEmpty ? authRes.city : currentUser.city,
+      verification: currentUser.verification.copyWith(
+        emailVerified: authRes.emailVerified,
+        phoneVerified: authRes.phoneVerified,
+      ),
     );
+    emailForOtp = currentUser.email;
+    phoneForOtp = currentUser.phone;
     _registerManagedAccount(ManagedAccount(
       accountId: currentUser.id,
       name: currentUser.fullName.isNotEmpty ? currentUser.fullName : derivedName,
@@ -357,23 +507,46 @@ class RideFlowController extends ChangeNotifier {
     String? aadhaarFrontImage,
     String? aadhaarBackImage,
   }) async {
+    final cleanFirst = firstName.trim();
+    final cleanLast = lastName.trim();
+    final fullName = '$cleanFirst $cleanLast'.trim();
+    final normalizedEmail = Validators.normalizeEmail(email);
+    final canonicalPhone = Validators.normalizeIndianMobile(phone) ?? phone.trim();
     final newUserId = _nextId('user');
-    activeRole = role;
-    currentUser = currentUser.copyWith(
-      id: newUserId,
-      firstName: firstName.trim().isNotEmpty ? firstName.trim() : currentUser.firstName,
-      lastName: lastName.trim().isNotEmpty ? lastName.trim() : currentUser.lastName,
-      email: email.trim().isNotEmpty ? email.trim() : currentUser.email,
-      phone: phone.trim().isNotEmpty ? phone.trim() : currentUser.phone,
-      city: city.trim().isNotEmpty ? city.trim() : currentUser.city,
-      role: role,
-    );
+
+    // Pre-validate Driver KYC (DL + Aadhaar format + on-device OCR) BEFORE writing account to rideflow.rfdb
+    if (role == UserRole.driver && publisherId != null && publisherId.trim().isNotEmpty) {
+      final matched = findPublisherById(publisherId);
+      if (matched == null) {
+        throw InputValidationException('Invalid Publisher ID "$publisherId".');
+      }
+      final dlErr = Validators.validateIndianDrivingLicense(licenseNumber ?? '');
+      if (dlErr != null) throw InputValidationException(dlErr);
+      final aadErr = Validators.validateIndianAadhaar(aadhaarNumber ?? '');
+      if (aadErr != null) throw InputValidationException(aadErr);
+
+      final dlOcr = await kycOcrService.verifyDrivingLicensePhotos(
+        enteredLicenseNumber: licenseNumber ?? '',
+        dlFrontPath: dlFrontImage ?? '',
+        dlBackPath: dlBackImage,
+      );
+      if (!dlOcr.isValid) throw InputValidationException(dlOcr.message);
+
+      final aadOcr = await kycOcrService.verifyAadhaarPhotos(
+        enteredAadhaarNumber: aadhaarNumber ?? '',
+        aadhaarFrontPath: aadhaarFrontImage ?? '',
+        aadhaarBackPath: aadhaarBackImage,
+      );
+      if (!aadOcr.isValid) throw InputValidationException(aadOcr.message);
+    }
+
+    // Sync & check duplicates inside RfdbDriveClient BEFORE mutating local state!
     final regRes = await rfdb.registerWithEmail(
-      userId: currentUser.id,
-      fullName: currentUser.fullName,
-      email: currentUser.email,
-      phone: currentUser.phone,
-      city: currentUser.city,
+      userId: newUserId,
+      fullName: fullName,
+      email: normalizedEmail,
+      phone: canonicalPhone,
+      city: city.trim(),
       password: password,
       role: role,
     );
@@ -382,9 +555,21 @@ class RideFlowController extends ChangeNotifier {
       notifyListeners();
       throw StateError(regRes.error ?? 'Registration sync to rideflow.rfdb failed.');
     }
-    if (regRes.userId != null && regRes.userId!.isNotEmpty) {
-      currentUser = currentUser.copyWith(id: regRes.userId);
-    }
+
+    activeRole = role;
+    currentUser = currentUser.copyWith(
+      id: (regRes.userId != null && regRes.userId!.isNotEmpty) ? regRes.userId : newUserId,
+      firstName: cleanFirst.isNotEmpty ? cleanFirst : currentUser.firstName,
+      lastName: cleanLast.isNotEmpty ? cleanLast : currentUser.lastName,
+      email: normalizedEmail,
+      phone: canonicalPhone,
+      city: city.trim().isNotEmpty ? city.trim() : currentUser.city,
+      role: role,
+      verification: currentUser.verification.copyWith(
+        emailVerified: false,
+        phoneVerified: false,
+      ),
+    );
     lastSyncError = null;
     _registerManagedAccount(ManagedAccount(
       accountId: currentUser.id,
@@ -419,22 +604,76 @@ class RideFlowController extends ChangeNotifier {
       }
     }
     phoneForOtp = currentUser.phone;
+    emailForOtp = currentUser.email;
+    emailOtpSent = false;
+    lastOtpError = null;
     isAuthenticated = true;
     hasCompletedOnboarding = true;
     await _saveSession();
     notifyListeners();
   }
 
-  Future<void> sendPasswordReset(String email) => rfdb.sendPasswordReset(email);
+  Future<EmailOtpSendResult> sendPasswordReset(String email) => rfdb.sendPasswordReset(email);
+
+  /// Sends a 6-digit verification OTP email from `reneu.ev@gmail.com` via Apps Script MailApp.
+  Future<EmailOtpSendResult> sendEmailOtp({
+    String? email,
+    String? fullName,
+    String purpose = 'verification',
+  }) async {
+    final targetEmail = Validators.normalizeEmail(
+      (email != null && email.trim().isNotEmpty)
+          ? email
+          : (emailForOtp.isNotEmpty ? emailForOtp : currentUser.email),
+    );
+    final res = await rfdb.sendEmailOtp(
+      email: targetEmail,
+      fullName: fullName ?? (currentUser.fullName.isNotEmpty ? currentUser.fullName : null),
+      purpose: purpose,
+    );
+    if (res.ok) {
+      emailForOtp = res.email;
+      otpSenderEmail = res.from;
+      emailOtpSent = true;
+      lastOtpError = null;
+    } else {
+      lastOtpError = res.error;
+    }
+    notifyListeners();
+    return res;
+  }
+
+  /// Verifies the 6-digit Email OTP sent from `reneu.ev@gmail.com` and marks `emailVerified = true`.
+  Future<EmailOtpVerifyResult> verifyEmailOtp(String code, {String? email}) async {
+    final targetEmail = Validators.normalizeEmail(
+      (email != null && email.trim().isNotEmpty)
+          ? email
+          : (emailForOtp.isNotEmpty ? emailForOtp : currentUser.email),
+    );
+    final res = await rfdb.verifyEmailOtp(
+      email: targetEmail,
+      otp: code,
+      userId: currentUser.id.isNotEmpty ? currentUser.id : null,
+    );
+    if (res.ok && res.verified) {
+      currentUser = currentUser.copyWith(
+        email: currentUser.email.isEmpty ? targetEmail : currentUser.email,
+        verification: currentUser.verification.copyWith(emailVerified: true),
+      );
+      lastOtpError = null;
+      isAuthenticated = true;
+      hasCompletedOnboarding = true;
+      await _saveSession();
+    } else {
+      lastOtpError = res.error;
+    }
+    notifyListeners();
+    return res;
+  }
 
   Future<bool> verifyOtp(String code) async {
-    if (code.length < 4) return false;
-    currentUser = currentUser.copyWith(verification: currentUser.verification.copyWith(phoneVerified: true));
-    isAuthenticated = true;
-    hasCompletedOnboarding = true;
-    await _saveSession();
-    notifyListeners();
-    return true;
+    final res = await verifyEmailOtp(code);
+    return res.ok && res.verified;
   }
 
   Future<void> submitIdVerification(String docType) async {
@@ -451,15 +690,27 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void confirmPhoneAndEmailVerification() {
-    currentUser = currentUser.copyWith(
-      verification: currentUser.verification.copyWith(phoneVerified: true, emailVerified: true),
-    );
+    // Email verification is enforced via Email OTP from reneu.ev@gmail.com.
+    // Mobile SMS OTP verification will be wired once SMS gateway details are configured.
+    _trackBgSync(rfdb.syncUserProfile(currentUser));
     notifyListeners();
   }
 
   Future<void> logout() async {
     await rfdb.signOut();
     isAuthenticated = false;
+    lastRoute = '/login';
+    emailOtpSent = false;
+    emailForOtp = '';
+    phoneForOtp = '';
+    currentUser = const UserProfile(
+      id: '',
+      firstName: '',
+      lastName: '',
+      email: '',
+      phone: '',
+      city: '',
+    );
     await _saveSession();
     notifyListeners();
   }
@@ -468,7 +719,9 @@ class RideFlowController extends ChangeNotifier {
     await rfdb.deleteAccount(currentUser.id);
     isAuthenticated = false;
     hasCompletedOnboarding = false;
-    await _saveSession();
+    lastRoute = '/onboarding';
+    await SessionStateStore.clearAll();
+    _initEmptyState();
     notifyListeners();
   }
 
@@ -525,6 +778,41 @@ class RideFlowController extends ChangeNotifier {
         aadhaarBackImage.trim().isEmpty) {
       return 'Please upload all 4 KYC photos: Driving Licence (Front & Back) and Aadhaar Card (Front & Back).';
     }
+    final phoneErr = Validators.validateIndianMobile(phone);
+    if (phoneErr != null) return phoneErr;
+    final canonicalPhone = Validators.normalizeIndianMobile(phone)!;
+
+    // Validate Driving Licence & Aadhaar formats + run pre-admin on-device OCR verification
+    final dlErr = Validators.validateIndianDrivingLicense(licenseNumber);
+    if (dlErr != null) return dlErr;
+    if (aadhaarNumber.trim().isNotEmpty) {
+      final aadErr = Validators.validateIndianAadhaar(aadhaarNumber);
+      if (aadErr != null) return aadErr;
+    }
+
+    final dlOcr = await kycOcrService.verifyDrivingLicensePhotos(
+      enteredLicenseNumber: licenseNumber,
+      dlFrontPath: dlFrontImage,
+      dlBackPath: dlBackImage,
+    );
+    if (!dlOcr.isValid) return dlOcr.message;
+
+    if (aadhaarNumber.trim().isNotEmpty) {
+      final aadOcr = await kycOcrService.verifyAadhaarPhotos(
+        enteredAadhaarNumber: aadhaarNumber,
+        aadhaarFrontPath: aadhaarFrontImage,
+        aadhaarBackPath: aadhaarBackImage,
+      );
+      if (!aadOcr.isValid) return aadOcr.message;
+    }
+
+    final normDl = Validators.normalizeDrivingLicense(licenseNumber);
+    if (normDl.isNotEmpty && drivers.any((d) => Validators.normalizeDrivingLicense(d.licenseNumber) == normDl)) {
+      return const DuplicateDriverLicenseException().message;
+    }
+    if (drivers.any((d) => Validators.normalizePhoneForComparison(d.phone) == canonicalPhone)) {
+      return 'A driver with this mobile number is already registered.';
+    }
     final id = _nextId('drv');
     final dlFrontUrl = await rfdb.uploadComplianceAsset('licenses', id, 'dl_front.jpg', localFilePath: dlFrontImage);
     final dlBackUrl = await rfdb.uploadComplianceAsset('licenses', id, 'dl_back.jpg', localFilePath: dlBackImage);
@@ -533,7 +821,7 @@ class RideFlowController extends ChangeNotifier {
     final record = DriverRecord(
       driverId: id,
       fullName: fullName.trim().isEmpty ? (currentUser.fullName.isEmpty ? 'Driver' : currentUser.fullName) : fullName.trim(),
-      phone: phone.trim().isEmpty ? currentUser.phone : phone.trim(),
+      phone: canonicalPhone,
       homeTerminal: homeTerminal.trim().isEmpty ? pub.city : homeTerminal.trim(),
       licenseNumber: licenseNumber.trim().toUpperCase(),
       aadhaarNumber: aadhaarNumber.trim(),
@@ -678,7 +966,22 @@ class RideFlowController extends ChangeNotifier {
   void rejectRideAssignment(String rideId, String reason) {
     rides = rides.map((r) {
       if (r.id == rideId) {
-        final updated = r.copyWith(status: RideStatus.draft, driverRejectionReason: reason);
+        final pubPhone = findPublisherById(r.publisherId)?.phone ?? '';
+        final pubCity = findPublisherById(r.publisherId)?.city ?? r.origin.city;
+        final updated = r.copyWith(
+          assignedDriverId: '',
+          driver: UserProfile(
+            id: '',
+            firstName: 'Driver',
+            lastName: 'To Be Assigned',
+            email: '',
+            phone: pubPhone,
+            city: pubCity,
+            role: UserRole.driver,
+          ),
+          status: r.status == RideStatus.cancelled ? RideStatus.cancelled : RideStatus.published,
+          driverRejectionReason: reason,
+        );
         _trackBgSync(rfdb.syncPublishedRide(updated));
         return updated;
       }
@@ -688,7 +991,7 @@ class RideFlowController extends ChangeNotifier {
       AppNotification(
         id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
         title: 'Driver Rejected Assignment',
-        body: 'Ride $rideId rejected ($reason). Publisher must assign a backup approved driver.',
+        body: 'Ride $rideId rejected ($reason). Ride stays open for bookings while Publisher assigns a backup driver.',
         timestamp: 'Just now',
         category: NotificationCategory.rideUpdate,
       ),
@@ -842,6 +1145,10 @@ class RideFlowController extends ChangeNotifier {
   List<DriverRecord> get driversForActivePublisher =>
       drivers.where((d) => d.assignedPublisherId == activePublisherId).toList();
 
+  List<DriverRecord> get approvedDriversForActivePublisher => driversForActivePublisher
+      .where((d) => d.approvalStatus == DriverApprovalStatus.approved && !d.isExpired)
+      .toList();
+
   List<DriverRecord> get availableApprovedDrivers => driversForActivePublisher
       .where((d) => d.approvalStatus == DriverApprovalStatus.approved && d.isShiftActive && !d.isExpired)
       .toList();
@@ -875,7 +1182,9 @@ class RideFlowController extends ChangeNotifier {
             lastName: drv.fullName.split(' ').skip(1).join(' '),
             phone: drv.phone,
           ),
-          status: RideStatus.awaitingDriver,
+          status: (r.status == RideStatus.draft || r.status == RideStatus.awaitingDriver)
+              ? RideStatus.published
+              : r.status,
           clearRejection: true,
         );
         _trackBgSync(rfdb.syncPublishedRide(updated));
@@ -899,6 +1208,11 @@ class RideFlowController extends ChangeNotifier {
     int totalPassengerSeats = 4,
     int year = 2025,
   }) {
+    final resolvedPlate = plate.trim().isEmpty ? 'MH 02 XY 1024' : plate.trim().toUpperCase();
+    final normPlate = Validators.normalizeVehiclePlate(resolvedPlate);
+    if (vehicles.any((v) => Validators.normalizeVehiclePlate(v.licensePlate) == normPlate)) {
+      throw const DuplicateVehiclePlateException();
+    }
     final added = Vehicle(
       id: _nextId('veh'),
       ownerId: activePublisherId,
@@ -906,7 +1220,7 @@ class RideFlowController extends ChangeNotifier {
       model: model.trim().isEmpty ? 'Ertiga' : model.trim(),
       year: year,
       color: color.trim().isEmpty ? 'Pearl White' : color.trim(),
-      licensePlate: plate.trim().isEmpty ? 'MH 02 XY 1024' : plate.trim().toUpperCase(),
+      licensePlate: resolvedPlate,
       carType: carType,
       totalPassengerSeats: totalPassengerSeats,
       approvalStatus: VehicleApprovalStatus.pendingApproval, // Mandatory Admin review!
@@ -954,7 +1268,8 @@ class RideFlowController extends ChangeNotifier {
   }
 
   Future<Ride> publishRide() async {
-    if (activePublisher == null) {
+    final pub = activePublisher;
+    if (pub == null) {
       throw StateError('Create a Publisher Fleet Account first before publishing a ride.');
     }
     final vehicle = approvedVehicles.where((v) => v.id == publishDraft.selectedVehicleId).firstOrNull ??
@@ -962,28 +1277,51 @@ class RideFlowController extends ChangeNotifier {
     if (vehicle == null) {
       throw StateError('No Admin-approved vehicle registered under Publisher ID $activePublisherId.');
     }
-    final drvRec = availableApprovedDrivers.where((d) => d.driverId == publishDraft.selectedDriverId).firstOrNull ??
-        availableApprovedDrivers.firstOrNull;
-    if (drvRec == null) {
-      throw StateError('No Admin-approved online driver registered under Publisher ID $activePublisherId.');
+    if (!publishDraft.pricePerSeat.isFinite || publishDraft.pricePerSeat <= 0) {
+      throw const InputValidationException('Please enter a valid positive fare per seat in ₹.');
     }
-    final routeEst = locationService.estimateRoute(publishDraft.origin, publishDraft.destination);
-    final driverProfile = UserProfile(
-      id: drvRec.driverId,
-      firstName: drvRec.fullName.split(' ').first,
-      lastName: drvRec.fullName.split(' ').skip(1).join(' '),
-      email: '${drvRec.driverId}@rideflow.in',
-      phone: drvRec.phone,
-      city: drvRec.homeTerminal,
-      role: UserRole.driver,
-      rating: drvRec.rating,
-      ridesPublished: drvRec.completedTrips,
-    );
 
+    // SRC-001: Driver selection is OPTIONAL at publish time.
+    // A Publisher can publish immediately with an approved vehicle and assign/reassign a driver later.
+    DriverRecord? drvRec;
+    final requestedDriverId = publishDraft.selectedDriverId.trim();
+    if (requestedDriverId.isNotEmpty) {
+      drvRec = approvedDriversForActivePublisher
+          .where((d) => d.driverId == requestedDriverId)
+          .firstOrNull;
+      if (drvRec == null) {
+        throw StateError('Selected driver "$requestedDriverId" is not an approved driver under Publisher ID $activePublisherId.');
+      }
+    }
+
+    final routeEst = locationService.estimateRoute(publishDraft.origin, publishDraft.destination);
+    final driverProfile = drvRec != null
+        ? UserProfile(
+            id: drvRec.driverId,
+            firstName: drvRec.fullName.split(' ').first,
+            lastName: drvRec.fullName.split(' ').skip(1).join(' '),
+            email: '${drvRec.driverId}@rideflow.in',
+            phone: drvRec.phone,
+            city: drvRec.homeTerminal,
+            role: UserRole.driver,
+            rating: drvRec.rating,
+            ridesPublished: drvRec.completedTrips,
+          )
+        : UserProfile(
+            id: '',
+            firstName: 'Driver',
+            lastName: 'To Be Assigned',
+            email: '',
+            phone: pub.phone,
+            city: pub.city,
+            role: UserRole.driver,
+          );
+
+    final seatCount = publishDraft.seatsAvailable.clamp(1, vehicle.totalPassengerSeats.clamp(1, 7));
     final newRide = Ride(
       id: _nextId('ride'),
       publisherId: activePublisherId,
-      assignedDriverId: drvRec.driverId,
+      assignedDriverId: drvRec?.driverId ?? '',
       driver: driverProfile,
       vehicle: vehicle,
       origin: publishDraft.origin,
@@ -1005,10 +1343,10 @@ class RideFlowController extends ChangeNotifier {
       durationText: routeEst.durationText,
       distanceKm: routeEst.distanceKm,
       pricePerSeat: publishDraft.pricePerSeat,
-      totalSeats: publishDraft.seatsAvailable,
-      availableSeats: publishDraft.seatsAvailable,
-      seats: defaultSeatLayout(totalPassengerSeats: publishDraft.seatsAvailable, bookedCount: 0),
-      status: RideStatus.awaitingDriver, // Spec: awaiting_driver until assigned Driver accepts!
+      totalSeats: seatCount,
+      availableSeats: seatCount,
+      seats: defaultSeatLayout(totalPassengerSeats: seatCount, bookedCount: 0),
+      status: RideStatus.published, // SRC-001: Published immediately for passenger discovery & booking!
       bookingMode: publishDraft.bookingMode,
       preferences: publishDraft.preferences,
       tripNote: publishDraft.tripNote,
@@ -1230,7 +1568,7 @@ class RideFlowController extends ChangeNotifier {
     _appendAudit(
       'UPDATE_COMMISSION_RULES',
       'platform_config',
-      'Commission ${updated.platformCommissionPercent.toStringAsFixed(1)}%, GST ${updated.gstPercent.toStringAsFixed(1)}%, Base ₹${updated.baseRatePerKmInr.toStringAsFixed(1)}/km, Surge Cap ${updated.surgeCapMultiplier.toStringAsFixed(1)}x, Fare ₹${updated.minFareInr.round()}–₹${updated.maxFareInr.round()}',
+      'Commission ${updated.platformCommissionPercent.toStringAsFixed(1)}%, GST ${updated.gstPercent.toStringAsFixed(1)}%, Base ₹${updated.baseRatePerKmInr.toStringAsFixed(1)}/km, Surge Cap ${updated.surgeCapMultiplier.toStringAsFixed(1)}x',
     );
     notifyListeners();
   }
@@ -1392,14 +1730,79 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
+  static bool _isSeatHoldingBookingStatus(BookingStatus status) {
+    return status == BookingStatus.pendingPayment ||
+        status == BookingStatus.confirmed ||
+        status == BookingStatus.checkedIn ||
+        status == BookingStatus.completed;
+  }
+
+  void _releaseSeatsForBooking(Booking bk) {
+    final toRelease = bk.seatIds.map((s) => s.trim().toUpperCase()).toSet();
+    rides = rides.map((r) {
+      if (r.id != bk.rideId) return r;
+      final updatedSeats = r.seats.map((slot) {
+        if (slot.status == SeatStatus.booked && toRelease.contains(slot.seatId.toUpperCase())) {
+          return SeatSlot(
+            seatId: slot.seatId,
+            label: slot.label,
+            row: slot.row,
+            column: slot.column,
+            status: SeatStatus.available,
+          );
+        }
+        return slot;
+      }).toList();
+      final availCount = updatedSeats.where((s) => s.status == SeatStatus.available).length;
+      return r.copyWith(seats: updatedSeats, availableSeats: availCount);
+    }).toList();
+  }
+
   Future<Booking> createBooking({
     required String rideId,
     required List<String> seatIds,
     required String pickupNote,
     required String messageToDriver,
   }) async {
-    final ride = getRideById(rideId);
-    final chosen = seatIds.isEmpty ? ['P1'] : seatIds;
+    final ride = findRideById(rideId);
+    if (ride == null) {
+      throw StateError('Ride "$rideId" not found.');
+    }
+    if (ride.status == RideStatus.cancelled || ride.status == RideStatus.completed) {
+      throw StateError('This ride is no longer open for booking (${ride.status.code}).');
+    }
+
+    // SRC-004: Strict seat existence, uniqueness & availability validation
+    final chosen = seatIds.map((s) => s.trim().toUpperCase()).where((s) => s.isNotEmpty).toList();
+    if (chosen.isEmpty) {
+      throw const InputValidationException('Please select at least one valid passenger seat.');
+    }
+    final uniqueChosen = chosen.toSet();
+    if (uniqueChosen.length != chosen.length) {
+      throw const InputValidationException('Duplicate seat IDs cannot be booked in the same request.');
+    }
+
+    final seatMap = {for (final slot in ride.seats) slot.seatId.toUpperCase(): slot};
+    final alreadyHeldSeats = <String>{
+      for (final b in bookings)
+        if (b.rideId == ride.id && _isSeatHoldingBookingStatus(b.status))
+          ...b.seatIds.map((s) => s.trim().toUpperCase()),
+    };
+
+    for (final seatId in chosen) {
+      final slot = seatMap[seatId];
+      if (slot == null || slot.status == SeatStatus.driver) {
+        throw InputValidationException('Seat "$seatId" does not exist on this ride.');
+      }
+      if (slot.status == SeatStatus.booked || alreadyHeldSeats.contains(seatId)) {
+        throw StateError('Seat "$seatId" is already booked. Please choose another available seat.');
+      }
+    }
+
+    if (chosen.length > ride.availableSeats) {
+      throw StateError('Only ${ride.availableSeats} seat(s) left on this ride.');
+    }
+
     final fare = FareCalculator.calculate(
       pricePerSeat: ride.pricePerSeat,
       seatCount: chosen.length,
@@ -1410,10 +1813,31 @@ class RideFlowController extends ChangeNotifier {
     final otp = (1000 + Random().nextInt(9000)).toString();
     // Passenger Flow: Checkout & Payment must succeed before Booking Confirmed & Boarding OTP issued
     const status = BookingStatus.pendingPayment;
+
+    // Immediately mark booked seats on the ride & decrement availableSeats to prevent sequential double-booking
+    final updatedSeats = ride.seats.map((slot) {
+      if (uniqueChosen.contains(slot.seatId.toUpperCase())) {
+        return SeatSlot(
+          seatId: slot.seatId,
+          label: slot.label,
+          row: slot.row,
+          column: slot.column,
+          status: SeatStatus.booked,
+        );
+      }
+      return slot;
+    }).toList();
+    final updatedRide = ride.copyWith(
+      seats: updatedSeats,
+      availableSeats: updatedSeats.where((s) => s.status == SeatStatus.available).length,
+    );
+    rides = rides.map((r) => r.id == ride.id ? updatedRide : r).toList();
+    selectedSeatIds = selectedSeatIds.where((s) => !uniqueChosen.contains(s.toUpperCase())).toSet();
+
     final booking = Booking(
       id: id,
-      rideId: ride.id,
-      ride: ride,
+      rideId: updatedRide.id,
+      ride: updatedRide,
       passengerId: currentUser.id,
       passengerName: currentUser.fullName,
       passengerPhone: currentUser.phone,
@@ -1446,7 +1870,11 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void declineBooking(String bookingId) {
+    final target = bookings.where((b) => b.id == bookingId).firstOrNull;
     bookings = bookings.map((b) => b.id == bookingId ? b.copyWith(status: BookingStatus.declined) : b).toList();
+    if (target != null) {
+      _releaseSeatsForBooking(target);
+    }
     notifyListeners();
   }
 
@@ -1460,50 +1888,111 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> processPayment() async {
-    await Future.delayed(const Duration(milliseconds: 1400));
-    final bk = activeBooking ?? bookings.firstOrNull;
+  /// SRC-003: Idempotent payment capture — repeated or concurrent calls for the same booking
+  /// will NEVER create a second successful ledger entry.
+  Future<bool> processPayment({String? bookingId}) async {
+    final bk = (bookingId != null && bookingId.isNotEmpty)
+        ? bookings.where((b) => b.id == bookingId).firstOrNull
+        : (activeBooking ?? bookings.firstOrNull);
     if (bk == null) return false;
-    final txnId = 'TXN-${DateTime.now().millisecondsSinceEpoch % 1000000}';
-    final dateLabel = _todayLabel();
-    if (simulatePaymentFailure) {
+
+    // 1. Guard against already-captured booking (idempotent return, zero duplicate ledger rows!)
+    final existingPaidTxn = transactions
+        .where(
+          (t) =>
+              t.bookingId == bk.id &&
+              t.type == TransactionType.payment &&
+              t.status == TransactionStatus.completed,
+        )
+        .firstOrNull;
+    if (existingPaidTxn != null ||
+        bk.status == BookingStatus.confirmed ||
+        bk.status == BookingStatus.checkedIn ||
+        bk.status == BookingStatus.completed) {
       lastPaymentResult = PaymentResult(
-        isSuccess: false,
-        transactionId: txnId,
-        amount: bk.totalAmount,
-        method: selectedPaymentMethod,
-        timestamp: dateLabel,
-        errorMessage: 'UPI / Razorpay authorization declined by bank. Please retry or choose another method.',
+        isSuccess: true,
+        transactionId: existingPaidTxn?.id ?? 'ALREADY-PAID-${bk.id}',
+        amount: existingPaidTxn?.amount ?? bk.totalAmount,
+        method: existingPaidTxn?.paymentMethod ?? selectedPaymentMethod,
+        timestamp: existingPaidTxn?.date ?? _todayLabel(),
       );
-      simulatePaymentFailure = false;
       notifyListeners();
+      return true;
+    }
+
+    // 2. Guard against concurrent double-tap / parallel calls for the exact same bookingId
+    if (_paymentsInFlight.contains(bk.id)) {
       return false;
     }
 
-    lastPaymentResult = PaymentResult(
-      isSuccess: true,
-      transactionId: txnId,
-      amount: bk.totalAmount,
-      method: selectedPaymentMethod,
-      timestamp: dateLabel,
-    );
-    bookings = bookings.map((b) => b.id == bk.id ? b.copyWith(status: BookingStatus.confirmed) : b).toList();
-    activeBooking = bk.copyWith(status: BookingStatus.confirmed);
-    final txn = PaymentTransaction(
-      id: txnId,
-      bookingId: bk.id,
-      title: '${bk.ride.origin.city} → ${bk.ride.destination.city}',
-      subtitle: '${bk.ride.driver.fullName} • ${bk.seatIds.length} Seat(s) • OTP ${bk.boardingOtp}',
-      date: dateLabel,
-      amount: bk.totalAmount,
-      paymentMethod: selectedPaymentMethod,
-      status: TransactionStatus.completed,
-      type: TransactionType.payment,
-    );
-    transactions = [txn, ...transactions];
-    _trackBgSync(rfdb.syncPayment(txn));
-    notifyListeners();
-    return true;
+    _paymentsInFlight.add(bk.id);
+    try {
+      await Future.delayed(const Duration(milliseconds: 1400));
+
+      // Re-verify after async delay in case state changed while awaiting
+      final latestBk = bookings.where((b) => b.id == bk.id).firstOrNull;
+      final duplicateAfterDelay = transactions
+          .where(
+            (t) =>
+                t.bookingId == bk.id &&
+                t.type == TransactionType.payment &&
+                t.status == TransactionStatus.completed,
+          )
+          .firstOrNull;
+      if (duplicateAfterDelay != null ||
+          latestBk == null ||
+          latestBk.status == BookingStatus.confirmed ||
+          latestBk.status == BookingStatus.checkedIn ||
+          latestBk.status == BookingStatus.completed) {
+        return duplicateAfterDelay != null;
+      }
+
+      final txnId = 'TXN-${DateTime.now().millisecondsSinceEpoch % 1000000}';
+      final dateLabel = _todayLabel();
+      if (simulatePaymentFailure) {
+        lastPaymentResult = PaymentResult(
+          isSuccess: false,
+          transactionId: txnId,
+          amount: latestBk.totalAmount,
+          method: selectedPaymentMethod,
+          timestamp: dateLabel,
+          errorMessage: 'UPI / Razorpay authorization declined by bank. Please retry or choose another method.',
+        );
+        simulatePaymentFailure = false;
+        notifyListeners();
+        return false;
+      }
+
+      lastPaymentResult = PaymentResult(
+        isSuccess: true,
+        transactionId: txnId,
+        amount: latestBk.totalAmount,
+        method: selectedPaymentMethod,
+        timestamp: dateLabel,
+      );
+      final confirmedBk = latestBk.copyWith(status: BookingStatus.confirmed);
+      bookings = bookings.map((b) => b.id == latestBk.id ? confirmedBk : b).toList();
+      if (activeBooking?.id == latestBk.id) {
+        activeBooking = confirmedBk;
+      }
+      final txn = PaymentTransaction(
+        id: txnId,
+        bookingId: latestBk.id,
+        title: '${latestBk.ride.origin.city} → ${latestBk.ride.destination.city}',
+        subtitle: '${latestBk.ride.driver.fullName} • ${latestBk.seatIds.length} Seat(s) • OTP ${latestBk.boardingOtp}',
+        date: dateLabel,
+        amount: latestBk.totalAmount,
+        paymentMethod: selectedPaymentMethod,
+        status: TransactionStatus.completed,
+        type: TransactionType.payment,
+      );
+      transactions = [txn, ...transactions];
+      _trackBgSync(rfdb.syncPayment(txn));
+      notifyListeners();
+      return true;
+    } finally {
+      _paymentsInFlight.remove(bk.id);
+    }
   }
 
   RefundDetail? cancelActiveBooking(CancellationReason reason, {int hoursBeforeDeparture = 36}) {
@@ -1525,6 +2014,7 @@ class RideFlowController extends ChangeNotifier {
               )
             : b)
         .toList();
+    _releaseSeatsForBooking(bk);
     final detail = RefundDetail(
       transactionId: refundId,
       bookingId: bk.id,
@@ -1652,9 +2142,18 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void updateProfile(UserProfile updated) {
-    currentUser = updated;
-    rfdb.syncUserProfile(updated);
+  Future<void> updateProfile(UserProfile updated) async {
+    final normalizedEmail = Validators.normalizeEmail(updated.email);
+    final canonicalPhone = Validators.normalizeIndianMobile(updated.phone) ?? updated.phone.trim();
+    final cleaned = updated.copyWith(
+      firstName: updated.firstName.trim(),
+      lastName: updated.lastName.trim(),
+      email: normalizedEmail,
+      phone: canonicalPhone,
+      city: updated.city.trim(),
+    );
+    await rfdb.syncUserProfile(cleaned);
+    currentUser = cleaned;
     notifyListeners();
   }
 

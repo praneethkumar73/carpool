@@ -123,12 +123,11 @@ void main() {
     expect(ctrl.adminAuditLogs.first.actionTaken, 'APPROVE_DRIVER');
     ctrl.toggleDriverShift(drvId, true);
 
-    // 4. Publisher publishes ride -> awaiting_driver -> Driver accepts -> published
+    // 4. Publisher publishes ride -> published immediately for passenger booking (SRC-001)
     ctrl.updatePublishDraft((d) => d.copyWith(selectedVehicleId: vehId, selectedDriverId: drvId, pricePerSeat: 550));
     final ride = await ctrl.publishRide();
-    expect(ride.status, RideStatus.awaitingDriver);
-    ctrl.acceptRideAssignment(ride.id);
-    expect(ctrl.getRideById(ride.id).status, RideStatus.published);
+    expect(ride.status, RideStatus.published);
+    expect(ctrl.filteredRides.any((r) => r.id == ride.id), isTrue);
 
     // 5. Passenger books ride -> pays -> Driver verifies 4-digit Boarding OTP -> checked_in
     final bk = await ctrl.createBooking(rideId: ride.id, seatIds: ['P1'], pickupNote: 'Hitec City', messageToDriver: 'On time');

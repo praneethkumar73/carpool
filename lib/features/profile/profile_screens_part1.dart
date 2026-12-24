@@ -7,6 +7,7 @@ import '../../core/state/rideflow_controller.dart';
 import '../../core/theme/rideflow_theme.dart';
 import '../../core/theme/rideflow_visuals.dart';
 import '../../core/theme/rideflow_widgets.dart';
+import '../../utils/validators.dart';
 import '../search/search_screens_part1.dart';
 
 /// Screen 54: User Profile
@@ -172,6 +173,11 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   late bool _music;
   late bool _pets;
   bool _photoUploaded = false;
+  bool _saving = false;
+  String? _nameError;
+  String? _emailError;
+  String? _phoneError;
+  String? _saveError;
 
   @override
   void initState() {
@@ -227,15 +233,50 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                   ),
                 ),
                 const SizedBox(height: 18),
-                RideFlowTextField(controller: _firstCtrl, label: 'First Name'),
+                RideFlowTextField(
+                  controller: _firstCtrl,
+                  label: 'First Name',
+                  onChanged: (_) {
+                    if (_nameError != null) setState(() => _nameError = null);
+                  },
+                ),
+                if (_nameError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(_nameError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ),
                 const SizedBox(height: 12),
                 RideFlowTextField(controller: _lastCtrl, label: 'Last Name'),
                 const SizedBox(height: 12),
                 RideFlowTextField(controller: _bioCtrl, label: 'Bio', maxLines: 3),
                 const SizedBox(height: 12),
-                RideFlowTextField(controller: _emailCtrl, label: 'Email'),
+                RideFlowTextField(
+                  controller: _emailCtrl,
+                  label: 'Email',
+                  keyboardType: TextInputType.emailAddress,
+                  onChanged: (_) {
+                    if (_emailError != null) setState(() => _emailError = null);
+                  },
+                ),
+                if (_emailError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(_emailError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ),
                 const SizedBox(height: 12),
-                RideFlowTextField(controller: _phoneCtrl, label: 'Phone'),
+                RideFlowTextField(
+                  controller: _phoneCtrl,
+                  label: 'Phone (10-digit Indian)',
+                  keyboardType: TextInputType.phone,
+                  onChanged: (_) {
+                    if (_phoneError != null) setState(() => _phoneError = null);
+                  },
+                ),
+                if (_phoneError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(_phoneError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ),
                 const SizedBox(height: 12),
                 RideFlowTextField(controller: _cityCtrl, label: 'City'),
                 const SizedBox(height: 16),
@@ -257,21 +298,79 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
             top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
-              child: RideFlowPrimaryButton(
-                text: 'Save',
-                style: RideFlowButtonStyle.deepNavy,
-                onPressed: () {
-                  ctrl.updateProfile(u.copyWith(
-                    firstName: _firstCtrl.text,
-                    lastName: _lastCtrl.text,
-                    bio: _bioCtrl.text,
-                    email: _emailCtrl.text,
-                    phone: _phoneCtrl.text,
-                    city: _cityCtrl.text,
-                    preferences: u.preferences.copyWith(music: _music, petsAllowed: _pets),
-                  ));
-                  context.pop();
-                },
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_saveError != null)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: RideFlowColors.dangerRedTint,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: RideFlowColors.dangerRed),
+                      ),
+                      child: Text(_saveError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                    ),
+                  RideFlowPrimaryButton(
+                    text: _saving ? 'Saving...' : 'Save',
+                    style: RideFlowButtonStyle.deepNavy,
+                    onPressed: _saving
+                        ? null
+                        : () async {
+                            final fullName = '${_firstCtrl.text.trim()} ${_lastCtrl.text.trim()}'.trim();
+                            final nameErr = Validators.validateName(fullName, fieldLabel: 'Full name');
+                            final emailErr = Validators.validateEmail(_emailCtrl.text);
+                            final phoneErr = Validators.validateIndianMobile(_phoneCtrl.text);
+                            if (nameErr != null || emailErr != null || phoneErr != null) {
+                              setState(() {
+                                _nameError = nameErr;
+                                _emailError = emailErr;
+                                _phoneError = phoneErr;
+                                _saveError = null;
+                              });
+                              return;
+                            }
+                            setState(() {
+                              _saving = true;
+                              _saveError = null;
+                            });
+                            try {
+                              await ctrl.updateProfile(u.copyWith(
+                                firstName: _firstCtrl.text.trim(),
+                                lastName: _lastCtrl.text.trim(),
+                                bio: _bioCtrl.text.trim(),
+                                email: Validators.normalizeEmail(_emailCtrl.text),
+                                phone: Validators.normalizeIndianMobile(_phoneCtrl.text)!,
+                                city: _cityCtrl.text.trim(),
+                                preferences: u.preferences.copyWith(music: _music, petsAllowed: _pets),
+                              ));
+                              if (context.mounted) context.pop();
+                            } on DuplicateEmailException catch (e) {
+                              if (!mounted) return;
+                              setState(() {
+                                _saving = false;
+                                _emailError = e.message;
+                                _saveError = e.message;
+                              });
+                            } on DuplicatePhoneException catch (e) {
+                              if (!mounted) return;
+                              setState(() {
+                                _saving = false;
+                                _phoneError = e.message;
+                                _saveError = e.message;
+                              });
+                            } catch (e) {
+                              if (!mounted) return;
+                              setState(() {
+                                _saving = false;
+                                _saveError = e.toString();
+                              });
+                            }
+                          },
+                  ),
+                ],
               ),
             ),
           ),
@@ -299,7 +398,7 @@ class VerificationCentreScreen extends ConsumerWidget {
           _VerCard(Icons.badge_outlined, 'Government ID (Aadhaar / PAN)', 'Verify your government photo ID', ver.governmentIdStatus == VerificationStatus.verified, () => context.push('/id-verification')),
           _VerCard(Icons.drive_eta_outlined, 'Driving License', 'Required to publish intercity rides', ver.driverLicenseStatus == VerificationStatus.verified, () => context.push('/id-verification')),
           _VerCard(Icons.phone_android_rounded, 'Phone', user.phone, ver.phoneVerified, () => context.push('/phone-email-verification')),
-          _VerCard(Icons.email_outlined, 'Email', user.email, ver.emailVerified, () => context.push('/phone-email-verification')),
+          _VerCard(Icons.email_outlined, 'Email', user.email, ver.emailVerified, () => context.push(ver.emailVerified ? '/phone-email-verification' : '/otp')),
           _VerCard(Icons.face_retouching_natural, 'Selfie Liveness Check', 'Quick facial match with your ID', ver.selfieStatus == VerificationStatus.verified, () => context.push('/id-verification')),
         ],
       ),
@@ -908,18 +1007,25 @@ class _VehicleManagementScreenState extends ConsumerState<VehicleManagementScree
                               );
                               return;
                             }
-                            ctrl.addVehicleWithCompliance(
-                              make: _selectedBrand!,
-                              model: _selectedModel!.name,
-                              color: _colorCtrl.text,
-                              plate: _plateCtrl.text,
-                              rcNumber: _rcCtrl.text,
-                              insuranceExpiry: _insCtrl.text,
-                              pucExpiry: _pucCtrl.text,
-                              carType: _selectedModel!.carType,
-                              totalPassengerSeats: _selectedModel!.passengerSeats,
-                              year: _selectedYear,
-                            );
+                            try {
+                              ctrl.addVehicleWithCompliance(
+                                make: _selectedBrand!,
+                                model: _selectedModel!.name,
+                                color: _colorCtrl.text,
+                                plate: _plateCtrl.text,
+                                rcNumber: _rcCtrl.text,
+                                insuranceExpiry: _insCtrl.text,
+                                pucExpiry: _pucCtrl.text,
+                                carType: _selectedModel!.carType,
+                                totalPassengerSeats: _selectedModel!.passengerSeats,
+                                year: _selectedYear,
+                              );
+                            } on DuplicateVehiclePlateException catch (e) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(e.message), backgroundColor: RideFlowColors.dangerRed),
+                              );
+                              return;
+                            }
                             _plateCtrl.clear();
                             setState(() {
                               _selectedBrand = null;

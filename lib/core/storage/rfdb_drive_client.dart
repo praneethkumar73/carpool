@@ -77,6 +77,42 @@ class RfdbSnapshot {
   });
 }
 
+/// Result of dispatching a 6-digit Email OTP from `reneu.ev@gmail.com` via Apps Script MailApp.
+class EmailOtpSendResult {
+  final bool ok;
+  final String email;
+  final String from;
+  final int expiresInSeconds;
+  final int? retryAfterSeconds;
+  final String? error;
+
+  const EmailOtpSendResult({
+    required this.ok,
+    required this.email,
+    this.from = 'reneu.ev@gmail.com',
+    this.expiresInSeconds = 600,
+    this.retryAfterSeconds,
+    this.error,
+  });
+}
+
+/// Result of verifying a 6-digit Email OTP against the Apps Script OTP cache.
+class EmailOtpVerifyResult {
+  final bool ok;
+  final bool verified;
+  final String email;
+  final int? remainingAttempts;
+  final String? error;
+
+  const EmailOtpVerifyResult({
+    required this.ok,
+    required this.verified,
+    required this.email,
+    this.remainingAttempts,
+    this.error,
+  });
+}
+
 /// Direct Google Drive encrypted `.rfdb` client over Google Apps Script Web App.
 ///
 /// Features:
@@ -209,11 +245,20 @@ class RfdbDriveClient {
 
   /// Atomically mutates `rideflow.rfdb` with optimistic concurrency retry.
   ///
+  /// When [forceRefreshBeforeWrite] is `true` (used for duplicate-sensitive writes like
+  /// user registration), fetches the latest encrypted `rideflow.rfdb` before running [mutator].
+  ///
   /// On `CONFLICT`, decrypts the server's returned latest `content`, re-applies [mutator]
   /// on top of the latest database state, re-encrypts as `RFDB1|...`, and retries up to
-  /// [maxConflictRetries] (default 3) times.
-  Future<RfdbSnapshot> mutate(RfdbDatabase Function(RfdbDatabase current) mutator) async {
-    var snapshot = _cache ?? await readDatabase();
+  /// [maxConflictRetries] (default 3) times. If [mutator] throws (e.g., `DuplicateEmailException`
+  /// or `DuplicatePhoneException`), the write is aborted immediately without incrementing `rev`.
+  Future<RfdbSnapshot> mutate(
+    RfdbDatabase Function(RfdbDatabase current) mutator, {
+    bool forceRefreshBeforeWrite = false,
+  }) async {
+    var snapshot = (forceRefreshBeforeWrite || _cache == null)
+        ? await readDatabase(forceRefresh: forceRefreshBeforeWrite)
+        : _cache!;
 
     for (var attempt = 0; attempt <= maxConflictRetries; attempt++) {
       final expectedRev = snapshot.rev;
@@ -308,6 +353,77 @@ class RfdbDriveClient {
         ? rawContent
         : utf8.decode(base64Decode(rawContent));
     return _crypto.decryptBytes(envelope);
+  }
+
+  /// Dispatches a 6-digit verification OTP email directly from `reneu.ev@gmail.com`
+  /// via our Google Apps Script Web App (`MailApp.sendEmail`).
+  Future<EmailOtpSendResult> sendEmailOtp({
+    required String email,
+    String? fullName,
+    String purpose = 'verification',
+  }) async {
+    final resp = await _postJson({
+      'action': 'send_email_otp',
+      'secret': config.appSecret,
+      'email': email,
+      if (fullName != null && fullName.trim().isNotEmpty) 'fullName': fullName.trim(),
+      'purpose': purpose,
+    });
+
+    if (resp['ok'] == true) {
+      return EmailOtpSendResult(
+        ok: true,
+        email: (resp['email'] ?? email).toString(),
+        from: (resp['from'] ?? 'reneu.ev@gmail.com').toString(),
+        expiresInSeconds: (resp['expiresInSeconds'] as num?)?.toInt() ?? 600,
+      );
+    }
+
+    final rawError = (resp['error'] ?? '').toString();
+    final msg = rawError == 'Invalid action'
+        ? 'Email OTP endpoint is not deployed yet on Apps Script. Update Code.gs with scripts/apps_script_rfdb.gs and deploy a New Version.'
+        : (resp['message'] ?? resp['error'] ?? 'Could not send OTP email from reneu.ev@gmail.com.').toString();
+
+    return EmailOtpSendResult(
+      ok: false,
+      email: email,
+      retryAfterSeconds: (resp['retryAfterSeconds'] as num?)?.toInt(),
+      error: msg,
+    );
+  }
+
+  /// Verifies a 6-digit Email OTP against the Apps Script Web App cache.
+  Future<EmailOtpVerifyResult> verifyEmailOtp({
+    required String email,
+    required String otp,
+  }) async {
+    final resp = await _postJson({
+      'action': 'verify_email_otp',
+      'secret': config.appSecret,
+      'email': email,
+      'otp': otp,
+    });
+
+    if (resp['ok'] == true && resp['verified'] == true) {
+      return EmailOtpVerifyResult(
+        ok: true,
+        verified: true,
+        email: (resp['email'] ?? email).toString(),
+      );
+    }
+
+    final rawError = (resp['error'] ?? '').toString();
+    final msg = rawError == 'Invalid action'
+        ? 'Email OTP endpoint is not deployed yet on Apps Script. Update Code.gs with scripts/apps_script_rfdb.gs and deploy a New Version.'
+        : (resp['message'] ?? resp['error'] ?? 'Invalid or expired OTP. Please try again.').toString();
+
+    return EmailOtpVerifyResult(
+      ok: false,
+      verified: false,
+      email: email,
+      remainingAttempts: (resp['remainingAttempts'] as num?)?.toInt(),
+      error: msg,
+    );
   }
 
   /// Lists files currently stored in Google Drive (`RideFlow_Data`).

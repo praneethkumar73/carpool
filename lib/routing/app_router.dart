@@ -1,4 +1,5 @@
 import 'package:go_router/go_router.dart';
+import '../core/state/rideflow_controller.dart';
 import '../features/admin/admin_screens.dart';
 import '../features/auth/auth_screens.dart';
 import '../features/booking/booking_screens.dart';
@@ -11,10 +12,38 @@ import '../features/profile/profile_screens_part2.dart';
 import '../features/search/search_screens_part1.dart';
 import '../features/search/search_screens_part2.dart';
 
+/// Builds the canonical GoRouter with session-aware initialLocation and automatic route tracking
+/// so returning from another app restores the user's exact screen without restarting from Splash.
+GoRouter createRideFlowRouter({
+  RideFlowController? controller,
+  String? initialLocation,
+}) {
+  final startLoc = initialLocation ??
+      (controller != null && controller.isAuthenticated
+          ? controller.resolveInitialRoute()
+          : '/splash');
+
+  final router = GoRouter(
+    initialLocation: startLoc,
+    routes: _rideFlowRoutes,
+  );
+
+  if (controller != null) {
+    router.routerDelegate.addListener(() {
+      final config = router.routerDelegate.currentConfiguration;
+      if (config.isNotEmpty) {
+        controller.recordRoute(config.uri.toString());
+      }
+    });
+  }
+
+  return router;
+}
+
 /// Canonical GoRouter connecting all 64 screens of the RideFlow UI/UX Design Atlas.
-final rideFlowRouter = GoRouter(
-  initialLocation: '/splash',
-  routes: [
+final rideFlowRouter = createRideFlowRouter();
+
+final List<RouteBase> _rideFlowRoutes = [
     // 01–10: Auth & Verification
     GoRoute(path: '/splash', builder: (_, __) => const SplashScreen()),
     GoRoute(path: '/onboarding', builder: (_, __) => const OnboardingScreen()),
@@ -102,5 +131,4 @@ final rideFlowRouter = GoRouter(
     GoRoute(path: '/report', builder: (_, __) => const ReportUserRideScreen()),
     GoRoute(path: '/help', builder: (_, __) => const HelpCentreFaqScreen()),
     GoRoute(path: '/settings', builder: (_, __) => const SettingsScreen()),
-  ],
-);
+];

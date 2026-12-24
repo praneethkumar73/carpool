@@ -638,6 +638,7 @@ class Ride {
     String? departureTime,
     double? pricePerSeat,
     int? availableSeats,
+    List<SeatSlot>? seats,
     BookingMode? bookingMode,
     RideStatus? status,
   }) {
@@ -660,7 +661,7 @@ class Ride {
       pricePerSeat: pricePerSeat ?? this.pricePerSeat,
       totalSeats: totalSeats,
       availableSeats: availableSeats ?? this.availableSeats,
-      seats: seats,
+      seats: seats ?? this.seats,
       bookingMode: bookingMode ?? this.bookingMode,
       luggageSize: luggageSize,
       preferences: preferences,
@@ -702,7 +703,7 @@ class SearchFilter {
 
   const SearchFilter({
     this.minPrice = 0,
-    this.maxPrice = 2500,
+    this.maxPrice = 100000,
     this.verifiedDriversOnly = false,
     this.luggageSize,
     this.carTypes = const {},
@@ -1309,14 +1310,13 @@ class ManagedAccount {
       );
 }
 
-/// Section 3.4 / Admin Stream 4: Commission, Pricing, Base Rate & Surge Cap Rules Engine Config
+/// Section 3.4 / Admin Stream 4: Commission, Base Rate & Surge Cap Rules Engine Config
+/// (Global min/max fare bounds removed so Publishers set ride-appropriate fares per route.)
 class PlatformConfig {
   final double platformCommissionPercent;
   final double gstPercent;
   final double baseRatePerKmInr;
   final double surgeCapMultiplier;
-  final double minFareInr;
-  final double maxFareInr;
   final int fullRefundLeadHours;
   final int partialRefundLeadHours;
 
@@ -1325,8 +1325,6 @@ class PlatformConfig {
     this.gstPercent = 5.0,
     this.baseRatePerKmInr = 4.0,
     this.surgeCapMultiplier = 1.5,
-    this.minFareInr = 200.0,
-    this.maxFareInr = 2500.0,
     this.fullRefundLeadHours = 24,
     this.partialRefundLeadHours = 4,
   });
@@ -1336,16 +1334,12 @@ class PlatformConfig {
     double? gstPercent,
     double? baseRatePerKmInr,
     double? surgeCapMultiplier,
-    double? minFareInr,
-    double? maxFareInr,
   }) =>
       PlatformConfig(
         platformCommissionPercent: platformCommissionPercent ?? this.platformCommissionPercent,
         gstPercent: gstPercent ?? this.gstPercent,
         baseRatePerKmInr: baseRatePerKmInr ?? this.baseRatePerKmInr,
         surgeCapMultiplier: surgeCapMultiplier ?? this.surgeCapMultiplier,
-        minFareInr: minFareInr ?? this.minFareInr,
-        maxFareInr: maxFareInr ?? this.maxFareInr,
         fullRefundLeadHours: fullRefundLeadHours,
         partialRefundLeadHours: partialRefundLeadHours,
       );

@@ -95,14 +95,24 @@ class _BookingRequestFormScreenState extends ConsumerState<BookingRequestFormScr
                 style: RideFlowButtonStyle.deepNavy,
                 onPressed: _agreed
                     ? () async {
-                        await ctrl.createBooking(
-                          rideId: ride.id,
-                          seatIds: seats,
-                          pickupNote: _noteCtrl.text,
-                          messageToDriver: _msgCtrl.text,
-                        );
-                        if (!context.mounted) return;
-                        context.push('/payment-method');
+                        try {
+                          await ctrl.createBooking(
+                            rideId: ride.id,
+                            seatIds: seats,
+                            pickupNote: _noteCtrl.text,
+                            messageToDriver: _msgCtrl.text,
+                          );
+                          if (!context.mounted) return;
+                          context.push('/payment-method');
+                        } catch (e) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(e.toString().replaceFirst('Bad state: ', '')),
+                              backgroundColor: RideFlowColors.dangerRed,
+                            ),
+                          );
+                        }
                       }
                     : null,
               ),
@@ -483,9 +493,13 @@ class PaymentCheckoutScreen extends ConsumerWidget {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
               child: RideFlowPrimaryButton(
-                text: 'Payment  •  ${InrFormatter.format(total)}',
+                text: bk != null && bk.status != BookingStatus.pendingPayment
+                    ? 'Already Paid (${bk.status.label})'
+                    : 'Payment  •  ${InrFormatter.format(total)}',
                 style: RideFlowButtonStyle.deepNavy,
-                onPressed: () => context.push('/payment-processing'),
+                onPressed: (bk == null || bk.status != BookingStatus.pendingPayment)
+                    ? null
+                    : () => context.push('/payment-processing'),
               ),
             ),
           ),

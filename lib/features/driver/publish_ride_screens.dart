@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 import '../../core/models/rideflow_models.dart';
 import '../../core/services/fare_calculator.dart';
 import '../../core/state/rideflow_controller.dart';
@@ -226,7 +227,7 @@ class _PublishRideStep1ScreenState extends ConsumerState<PublishRideStep1Screen>
   }
 }
 
-/// Screen 38: Publish Ride Step 2 (Schedule)
+/// Screen 38: Publish Ride Step 2 (Schedule with Calendar & Time Pop-up Pickers)
 class PublishRideStep2Screen extends ConsumerStatefulWidget {
   const PublishRideStep2Screen({super.key});
 
@@ -237,6 +238,8 @@ class PublishRideStep2Screen extends ConsumerStatefulWidget {
 class _PublishRideStep2ScreenState extends ConsumerState<PublishRideStep2Screen> {
   late final TextEditingController _dateCtrl;
   late final TextEditingController _timeCtrl;
+  late DateTime _selectedDate;
+  late TimeOfDay _selectedTime;
   late bool _recurring;
   late bool _returnTrip;
 
@@ -244,10 +247,101 @@ class _PublishRideStep2ScreenState extends ConsumerState<PublishRideStep2Screen>
   void initState() {
     super.initState();
     final d = ref.read(rideFlowProvider).publishDraft;
-    _dateCtrl = TextEditingController(text: d.date);
-    _timeCtrl = TextEditingController(text: d.departureTime);
+    _selectedDate = _tryParseDate(d.date) ?? DateTime.now().add(const Duration(days: 1));
+    _selectedTime = _tryParseTime(d.departureTime) ?? const TimeOfDay(hour: 7, minute: 30);
+    _dateCtrl = TextEditingController(text: d.date.trim().isNotEmpty ? d.date : DateFormat('MMM dd, yyyy').format(_selectedDate));
+    _timeCtrl = TextEditingController(text: d.departureTime.trim().isNotEmpty ? d.departureTime : _formatTimeOfDay(_selectedTime));
     _recurring = d.isRecurring;
     _returnTrip = d.returnTripAvailable;
+  }
+
+  @override
+  void dispose() {
+    _dateCtrl.dispose();
+    _timeCtrl.dispose();
+    super.dispose();
+  }
+
+  DateTime? _tryParseDate(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    for (final fmt in ['MMM dd, yyyy', 'MMM d, yyyy', 'dd MMM yyyy', 'yyyy-MM-dd']) {
+      try {
+        return DateFormat(fmt).parse(trimmed);
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  TimeOfDay? _tryParseTime(String raw) {
+    final m = RegExp(r'^(\d{1,2}):(\d{2})\s*(AM|PM)?$', caseSensitive: false).firstMatch(raw.trim());
+    if (m == null) return null;
+    var hr = int.tryParse(m.group(1) ?? '') ?? 7;
+    final min = int.tryParse(m.group(2) ?? '') ?? 30;
+    final ampm = (m.group(3) ?? '').toUpperCase();
+    if (ampm == 'PM' && hr < 12) hr += 12;
+    if (ampm == 'AM' && hr == 12) hr = 0;
+    return TimeOfDay(hour: hr.clamp(0, 23), minute: min.clamp(0, 59));
+  }
+
+  String _formatTimeOfDay(TimeOfDay t) {
+    final dt = DateTime(2026, 1, 1, t.hour, t.minute);
+    return DateFormat('hh:mm a').format(dt);
+  }
+
+  Future<void> _openCalendarPicker() async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final initial = _selectedDate.isBefore(today) ? today : _selectedDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: today,
+      lastDate: today.add(const Duration(days: 180)),
+      helpText: 'Select Ride Departure Date',
+      builder: (ctx, child) => Theme(
+        data: Theme.of(ctx).copyWith(
+          colorScheme: const ColorScheme.light(
+            primary: RideFlowColors.royalBlue,
+            onPrimary: Colors.white,
+            surface: RideFlowColors.surface,
+            onSurface: RideFlowColors.textPrimary,
+          ),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _selectedDate = picked;
+        _dateCtrl.text = DateFormat('MMM dd, yyyy').format(picked);
+      });
+    }
+  }
+
+  Future<void> _openTimePicker() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _selectedTime,
+      helpText: 'Select Departure Time',
+      builder: (ctx, child) => Theme(
+        data: Theme.of(ctx).copyWith(
+          colorScheme: const ColorScheme.light(
+            primary: RideFlowColors.royalBlue,
+            onPrimary: Colors.white,
+            surface: RideFlowColors.surface,
+            onSurface: RideFlowColors.textPrimary,
+          ),
+        ),
+        child: child!,
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _selectedTime = picked;
+        _timeCtrl.text = _formatTimeOfDay(picked);
+      });
+    }
   }
 
   @override
@@ -261,9 +355,59 @@ class _PublishRideStep2ScreenState extends ConsumerState<PublishRideStep2Screen>
             child: ListView(
               padding: const EdgeInsets.all(20),
               children: [
-                RideFlowTextField(controller: _dateCtrl, label: 'Date', leadingIcon: Icons.calendar_today),
+                const Text('Departure Date', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: RideFlowColors.textPrimary)),
+                const SizedBox(height: 6),
+                InkWell(
+                  onTap: _openCalendarPicker,
+                  borderRadius: BorderRadius.circular(14),
+                  child: RideFlowCard(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                    borderColor: RideFlowColors.softBlueBorder,
+                    child: Row(
+                      children: [
+                        const Icon(Icons.calendar_month_rounded, color: RideFlowColors.royalBlue, size: 22),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(_dateCtrl.text, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                              const Text('Tap to open calendar', style: TextStyle(fontSize: 11, color: RideFlowColors.textSecondary)),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.keyboard_arrow_down_rounded, color: RideFlowColors.royalBlue),
+                      ],
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 14),
-                RideFlowTextField(controller: _timeCtrl, label: 'Departure Time', leadingIcon: Icons.schedule),
+                const Text('Departure Time', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: RideFlowColors.textPrimary)),
+                const SizedBox(height: 6),
+                InkWell(
+                  onTap: _openTimePicker,
+                  borderRadius: BorderRadius.circular(14),
+                  child: RideFlowCard(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                    borderColor: RideFlowColors.softBlueBorder,
+                    child: Row(
+                      children: [
+                        const Icon(Icons.schedule_rounded, color: RideFlowColors.royalBlue, size: 22),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(_timeCtrl.text, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                              const Text('Tap to pick departure time', style: TextStyle(fontSize: 11, color: RideFlowColors.textSecondary)),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.keyboard_arrow_down_rounded, color: RideFlowColors.royalBlue),
+                      ],
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 18),
                 const Text('Recurring', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 10),
@@ -318,7 +462,7 @@ class _PublishRideStep2ScreenState extends ConsumerState<PublishRideStep2Screen>
   }
 }
 
-/// Screen 39: Publish Ride Step 3 (Seats & Pricing Suggestion in ₹)
+/// Screen 39: Publish Ride Step 3 (Seats & Flexible Route-Based Price in ₹ — no global min/max cap)
 class PublishRideStep3Screen extends ConsumerStatefulWidget {
   const PublishRideStep3Screen({super.key});
 
@@ -328,18 +472,40 @@ class PublishRideStep3Screen extends ConsumerStatefulWidget {
 
 class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen> {
   late int _seats;
-  late double _price;
+  late final TextEditingController _priceCtrl;
+  String? _priceError;
+
+  static const _quickFares = [150, 350, 550, 850, 1200, 2500];
 
   @override
   void initState() {
     super.initState();
     final d = ref.read(rideFlowProvider).publishDraft;
     _seats = d.seatsAvailable;
-    _price = d.pricePerSeat.clamp(200, 2000);
+    final initialPrice = d.pricePerSeat > 0 ? d.pricePerSeat : 550.0;
+    _priceCtrl = TextEditingController(
+      text: initialPrice == initialPrice.roundToDouble()
+          ? initialPrice.round().toString()
+          : initialPrice.toStringAsFixed(2),
+    );
+  }
+
+  @override
+  void dispose() {
+    _priceCtrl.dispose();
+    super.dispose();
+  }
+
+  double? _parsedPrice() {
+    final cleaned = _priceCtrl.text.replaceAll(RegExp(r'[^0-9.]'), '');
+    if (cleaned.isEmpty) return null;
+    return double.tryParse(cleaned);
   }
 
   @override
   Widget build(BuildContext context) {
+    final parsed = _parsedPrice();
+
     return Scaffold(
       backgroundColor: RideFlowColors.surface,
       appBar: RideFlowAppBar(title: 'Publish Ride', subtitle: 'Step 3 of 5 • Seats & ₹ Price', onBack: () => context.pop()),
@@ -382,39 +548,60 @@ class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen>
                 Row(
                   children: [
                     const Expanded(
-                      child: Text('Pricing Suggestion', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      child: Text('Fare per Seat (₹)', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                     ),
                     const SizedBox(width: 8),
-                    Text('${InrFormatter.formatWhole(_price)} / seat', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: RideFlowColors.royalBlue)),
-                  ],
-                ),
-                Slider(
-                  value: _price,
-                  min: 200,
-                  max: 2000,
-                  divisions: 36,
-                  activeColor: RideFlowColors.royalBlue,
-                  onChanged: (v) => setState(() => _price = v),
-                ),
-                const Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Min ₹200', style: TextStyle(fontSize: 11, color: RideFlowColors.textMuted)),
-                    Flexible(
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 6),
-                        child: Text('Recommended ₹550–₹750', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: RideFlowColors.emerald, fontWeight: FontWeight.w700)),
-                      ),
+                    Text(
+                      parsed != null && parsed > 0 ? '${InrFormatter.formatWhole(parsed)} / seat' : 'Enter ₹ fare',
+                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: RideFlowColors.royalBlue),
                     ),
-                    Text('Max ₹2,000', style: TextStyle(fontSize: 11, color: RideFlowColors.textMuted)),
                   ],
+                ),
+                const SizedBox(height: 10),
+                RideFlowTextField(
+                  controller: _priceCtrl,
+                  label: 'Seat Fare in INR (₹)',
+                  placeholder: 'e.g., 550',
+                  leadingIcon: Icons.currency_rupee_rounded,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (_) => setState(() => _priceError = null),
+                ),
+                if (_priceError != null) ...[
+                  const SizedBox(height: 6),
+                  Text(_priceError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                ],
+                const SizedBox(height: 12),
+                const Text('Quick Presets', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: RideFlowColors.textSecondary)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: _quickFares.map((amt) {
+                    final active = parsed != null && parsed.round() == amt;
+                    return ChoiceChip(
+                      selected: active,
+                      label: Text('₹$amt'),
+                      selectedColor: RideFlowColors.royalBlue,
+                      labelStyle: TextStyle(
+                        color: active ? Colors.white : RideFlowColors.textPrimary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                      ),
+                      onSelected: (_) {
+                        setState(() {
+                          _priceCtrl.text = '$amt';
+                          _priceError = null;
+                        });
+                      },
+                    );
+                  }).toList(),
                 ),
                 const SizedBox(height: 18),
                 const RideFlowCard(
                   color: RideFlowColors.softBlueTint,
                   borderColor: RideFlowColors.softBlueBorder,
                   child: Text(
-                    'Fair ₹ pricing within the recommended range fills seats 2.4× faster and splits highway tolls & fuel smoothly.',
+                    'Set any fair route-based seat price in ₹ based on your distance, vehicle class, and highway tolls — no fixed platform min/max limits.',
                     style: TextStyle(fontSize: 12, color: RideFlowColors.royalBlueDark),
                   ),
                 ),
@@ -429,7 +616,12 @@ class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen>
                 text: 'Next',
                 style: RideFlowButtonStyle.deepNavy,
                 onPressed: () {
-                  ref.read(rideFlowProvider).updatePublishDraft((d) => d.copyWith(seatsAvailable: _seats, pricePerSeat: _price));
+                  final p = _parsedPrice();
+                  if (p == null || !p.isFinite || p <= 0) {
+                    setState(() => _priceError = 'Please enter a valid fare greater than ₹0.');
+                    return;
+                  }
+                  ref.read(rideFlowProvider).updatePublishDraft((d) => d.copyWith(seatsAvailable: _seats, pricePerSeat: p));
                   context.push('/publish/step4');
                 },
               ),
@@ -441,7 +633,7 @@ class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen>
   }
 }
 
-/// Screen 40: Publish Ride Step 4 (Vehicle & Passenger Preferences)
+/// Screen 40: Publish Ride Step 4 (Approved Vehicle + Optional Driver & Passenger Preferences)
 class PublishRideStep4Screen extends ConsumerStatefulWidget {
   const PublishRideStep4Screen({super.key});
 
@@ -462,13 +654,14 @@ class _PublishRideStep4ScreenState extends ConsumerState<PublishRideStep4Screen>
     final ctrl = ref.read(rideFlowProvider);
     final d = ctrl.publishDraft;
     final approvedVehs = ctrl.approvedVehicles;
-    final availDrvs = ctrl.availableApprovedDrivers;
+    final approvedDrvs = ctrl.approvedDriversForActivePublisher;
     _vehicleId = approvedVehs.any((v) => v.id == d.selectedVehicleId)
         ? d.selectedVehicleId
         : (approvedVehs.isNotEmpty ? approvedVehs.first.id : d.selectedVehicleId);
-    _driverId = availDrvs.any((dr) => dr.driverId == d.selectedDriverId)
+    // Keep driver selection optional (empty string = assign later)
+    _driverId = approvedDrvs.any((dr) => dr.driverId == d.selectedDriverId)
         ? d.selectedDriverId
-        : (availDrvs.isNotEmpty ? availDrvs.first.driverId : d.selectedDriverId);
+        : '';
     _smoking = d.preferences.smokingAllowed;
     _pets = d.preferences.petsAllowed;
     _music = d.preferences.music;
@@ -479,7 +672,7 @@ class _PublishRideStep4ScreenState extends ConsumerState<PublishRideStep4Screen>
     final ctrl = ref.watch(rideFlowProvider);
     final approvedVehicles = ctrl.approvedVehicles;
     final pendingCount = ctrl.vehiclesForActivePublisher.where((v) => v.approvalStatus == VehicleApprovalStatus.pendingApproval).length;
-    final onlineDrivers = ctrl.availableApprovedDrivers;
+    final approvedDrivers = ctrl.approvedDriversForActivePublisher;
 
     return Scaffold(
       backgroundColor: RideFlowColors.surface,
@@ -540,47 +733,57 @@ class _PublishRideStep4ScreenState extends ConsumerState<PublishRideStep4Screen>
                   )
                 else
                   ...approvedVehicles.map(
-                  (v) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: SelectableOptionCard(
-                      title: '${v.displayName} (${v.year})',
-                      subtitle: '${v.licensePlate} • RC & Insurance Verified',
-                      selected: _vehicleId == v.id,
-                      icon: Icons.directions_car,
-                      onTap: () => setState(() => _vehicleId = v.id),
+                    (v) => Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: SelectableOptionCard(
+                        title: '${v.displayName} (${v.year})',
+                        subtitle: '${v.licensePlate} • RC & Insurance Verified',
+                        selected: _vehicleId == v.id,
+                        icon: Icons.directions_car,
+                        onTap: () => setState(() => _vehicleId = v.id),
+                      ),
                     ),
                   ),
-                ),
                 const SizedBox(height: 12),
-                Text('Assign Online Approved Driver (${ctrl.activePublisherId})', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                Text('Assign Approved Driver (Optional • ${ctrl.activePublisherId})', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 4),
                 Text(
-                  'Only drivers registered with your Publisher ID (${ctrl.activePublisherId}) are visible here. Trip enters awaiting_driver until accepted.',
+                  'You can publish immediately without a driver and assign an approved driver from ${ctrl.activePublisherId} later before departure.',
                   style: const TextStyle(fontSize: 12, color: RideFlowColors.textSecondary),
                 ),
                 const SizedBox(height: 10),
-                if (onlineDrivers.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: SelectableOptionCard(
+                    title: 'Assign Driver Later (Publish Now)',
+                    subtitle: 'Passengers can book seats immediately; assign a driver anytime from Publisher Hub.',
+                    selected: _driverId.isEmpty,
+                    icon: Icons.schedule_send_outlined,
+                    onTap: () => setState(() => _driverId = ''),
+                  ),
+                ),
+                if (approvedDrivers.isEmpty)
                   RideFlowCard(
-                    color: RideFlowColors.amberTint,
-                    borderColor: RideFlowColors.amber,
+                    color: RideFlowColors.softBlueTint,
+                    borderColor: RideFlowColors.softBlueBorder,
                     child: Text(
-                      'No online approved drivers registered under ${ctrl.activePublisherId}. Share your Publisher ID with drivers so they can register and go online.',
-                      style: const TextStyle(fontSize: 12, color: RideFlowColors.textPrimary),
+                      'No approved drivers registered under ${ctrl.activePublisherId} yet — you can still publish now and assign a driver once approved.',
+                      style: const TextStyle(fontSize: 12, color: RideFlowColors.royalBlueDark),
                     ),
                   )
                 else
-                  ...onlineDrivers.map(
-                  (dr) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: SelectableOptionCard(
-                      title: dr.fullName,
-                      subtitle: 'DL Verified • Online • ${dr.homeTerminal} • ★ ${dr.rating}',
-                      selected: _driverId == dr.driverId,
-                      icon: Icons.verified_user_outlined,
-                      onTap: () => setState(() => _driverId = dr.driverId),
+                  ...approvedDrivers.map(
+                    (dr) => Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: SelectableOptionCard(
+                        title: dr.fullName,
+                        subtitle: 'DL Verified • ${dr.isShiftActive ? "Online" : "Offline"} • ${dr.homeTerminal} • ★ ${dr.rating}',
+                        selected: _driverId == dr.driverId,
+                        icon: Icons.verified_user_outlined,
+                        onTap: () => setState(() => _driverId = dr.driverId),
+                      ),
                     ),
                   ),
-                ),
                 const SizedBox(height: 10),
                 const Text('Passenger Preferences', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 10),
@@ -605,7 +808,7 @@ class _PublishRideStep4ScreenState extends ConsumerState<PublishRideStep4Screen>
               child: RideFlowPrimaryButton(
                 text: 'Next',
                 style: RideFlowButtonStyle.deepNavy,
-                onPressed: onlineDrivers.isEmpty || approvedVehicles.isEmpty
+                onPressed: approvedVehicles.isEmpty
                     ? null
                     : () {
                         ref.read(rideFlowProvider).updatePublishDraft((d) => d.copyWith(
@@ -702,12 +905,11 @@ class RidePreviewScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final ctrl = ref.watch(rideFlowProvider);
     final d = ctrl.publishDraft;
-    final vehicle = ctrl.vehiclesForActivePublisher.where((v) => v.id == d.selectedVehicleId).firstOrNull ??
-        ctrl.approvedVehicles.firstOrNull ??
-        ctrl.vehicles.firstOrNull;
-    final assignedDriver = ctrl.driversForActivePublisher.where((dr) => dr.driverId == d.selectedDriverId).firstOrNull ??
-        ctrl.availableApprovedDrivers.firstOrNull ??
-        ctrl.driversForActivePublisher.firstOrNull;
+    final vehicle = ctrl.approvedVehicles.where((v) => v.id == d.selectedVehicleId).firstOrNull ??
+        ctrl.approvedVehicles.firstOrNull;
+    final assignedDriver = d.selectedDriverId.trim().isEmpty
+        ? null
+        : ctrl.approvedDriversForActivePublisher.where((dr) => dr.driverId == d.selectedDriverId).firstOrNull;
 
     return Scaffold(
       backgroundColor: RideFlowColors.background,
@@ -761,8 +963,8 @@ class RidePreviewScreen extends ConsumerWidget {
                       const Divider(height: 22),
                       Text(
                         assignedDriver != null
-                            ? 'Assigned Driver: ${assignedDriver.fullName} (awaiting_driver)'
-                            : 'Assigned Driver: None selected (approve & toggle a driver online first)',
+                            ? 'Assigned Driver: ${assignedDriver.fullName} (Ride publishes immediately)'
+                            : 'Assigned Driver: To be assigned later (Ride publishes immediately)',
                         style: const TextStyle(fontWeight: FontWeight.w700, color: RideFlowColors.royalBlueDark),
                       ),
                       const SizedBox(height: 6),
@@ -783,11 +985,22 @@ class RidePreviewScreen extends ConsumerWidget {
               child: RideFlowPrimaryButton(
                 text: 'Publish',
                 style: RideFlowButtonStyle.deepNavy,
-                onPressed: vehicle == null || assignedDriver == null
+                onPressed: vehicle == null
                     ? null
                     : () async {
-                        await ctrl.publishRide();
-                        if (context.mounted) context.push('/publish/success');
+                        try {
+                          await ctrl.publishRide();
+                          if (context.mounted) context.push('/publish/success');
+                        } catch (e) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(e.toString().replaceFirst('Bad state: ', '')),
+                                backgroundColor: RideFlowColors.dangerRed,
+                              ),
+                            );
+                          }
+                        }
                       },
               ),
             ),

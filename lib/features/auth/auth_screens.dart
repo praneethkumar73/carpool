@@ -7,6 +7,7 @@ import '../../core/state/rideflow_controller.dart';
 import '../../core/theme/rideflow_theme.dart';
 import '../../core/theme/rideflow_visuals.dart';
 import '../../core/theme/rideflow_widgets.dart';
+import '../../utils/validators.dart';
 import '../driver/kyc_upload_widget.dart';
 
 /// Screen 01: Splash Screen
@@ -21,16 +22,14 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
   @override
   void initState() {
     super.initState();
-    Future.delayed(const Duration(milliseconds: 1400), () {
-      if (!mounted) return;
+    Future.microtask(() async {
       final ctrl = ref.read(rideFlowProvider);
-      if (ctrl.isAuthenticated) {
-        context.go(ctrl.routeForRole(ctrl.activeRole));
-      } else if (ctrl.hasCompletedOnboarding) {
-        context.go('/login');
-      } else {
-        context.go('/onboarding');
-      }
+      await Future.wait([
+        ctrl.sessionLoaded,
+        Future.delayed(const Duration(milliseconds: 900)),
+      ]);
+      if (!mounted) return;
+      context.go(ctrl.resolveInitialRoute());
     });
   }
 
@@ -207,16 +206,35 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   UserRole _selectedRole = UserRole.passenger;
   bool _obscure = true;
   bool _loading = false;
+  String? _emailError;
+  String? _passError;
   String? _authError;
 
   Future<void> _signIn() async {
+    final emailErr = Validators.validateEmail(_emailCtrl.text);
+    final passErr = Validators.validatePassword(_passwordCtrl.text);
+    if (emailErr != null || passErr != null) {
+      setState(() {
+        _emailError = emailErr;
+        _passError = passErr;
+        _authError = null;
+      });
+      return;
+    }
+
     setState(() {
       _loading = true;
+      _emailError = null;
+      _passError = null;
       _authError = null;
     });
     final ctrl = ref.read(rideFlowProvider);
     try {
-      await ctrl.signInWithEmail(_emailCtrl.text, _passwordCtrl.text, role: _selectedRole);
+      await ctrl.signInWithEmail(
+        Validators.normalizeEmail(_emailCtrl.text),
+        _passwordCtrl.text,
+        role: _selectedRole,
+      );
       if (!mounted) return;
       setState(() => _loading = false);
       context.go(ctrl.routeForRole(ctrl.activeRole));
@@ -283,18 +301,50 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 label: 'Email',
                 placeholder: 'you@example.com',
                 keyboardType: TextInputType.emailAddress,
+                onChanged: (_) {
+                  if (_emailError != null || _authError != null) {
+                    setState(() {
+                      _emailError = null;
+                      _authError = null;
+                    });
+                  }
+                },
               ),
+              if (_emailError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(_emailError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ),
+                ),
               const SizedBox(height: 16),
               RideFlowTextField(
                 controller: _passwordCtrl,
-                label: 'Password / Phone',
+                label: 'Password',
                 placeholder: 'Enter password',
                 obscureText: _obscure,
+                onChanged: (_) {
+                  if (_passError != null || _authError != null) {
+                    setState(() {
+                      _passError = null;
+                      _authError = null;
+                    });
+                  }
+                },
                 trailing: IconButton(
                   icon: Icon(_obscure ? Icons.visibility_off : Icons.visibility, color: RideFlowColors.textMuted),
                   onPressed: () => setState(() => _obscure = !_obscure),
                 ),
               ),
+              if (_passError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(_passError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ),
+                ),
               if (_authError != null) ...[
                 const SizedBox(height: 12),
                 Container(
@@ -436,8 +486,13 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   String? _dlBackPath;
   String? _aadhaarFrontPath;
   String? _aadhaarBackPath;
+  String? _nameError;
+  String? _emailError;
+  String? _phoneError;
+  String? _passError;
   String? _pubIdError;
   String? _submitError;
+  bool _isDuplicateError = false;
   bool _submitting = false;
   UserRole _selectedRole = UserRole.passenger;
   bool _agreed = true;
@@ -478,13 +533,70 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                     }).toList(),
                   ),
                   const SizedBox(height: 14),
-                  RideFlowTextField(controller: _firstCtrl, label: 'First Name', placeholder: 'Aarav'),
+                  RideFlowTextField(
+                    controller: _firstCtrl,
+                    label: 'First Name',
+                    placeholder: 'Aarav',
+                    onChanged: (_) {
+                      if (_nameError != null) setState(() => _nameError = null);
+                    },
+                  ),
+                  if (_nameError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(_nameError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                      ),
+                    ),
                   const SizedBox(height: 14),
                   RideFlowTextField(controller: _lastCtrl, label: 'Last Name', placeholder: 'Sharma'),
                   const SizedBox(height: 14),
-                  RideFlowTextField(controller: _emailCtrl, label: 'Email', placeholder: 'aarav@example.com', keyboardType: TextInputType.emailAddress),
+                  RideFlowTextField(
+                    controller: _emailCtrl,
+                    label: 'Email',
+                    placeholder: 'aarav@example.com',
+                    keyboardType: TextInputType.emailAddress,
+                    onChanged: (_) {
+                      if (_emailError != null || _isDuplicateError) {
+                        setState(() {
+                          _emailError = null;
+                          _isDuplicateError = false;
+                        });
+                      }
+                    },
+                  ),
+                  if (_emailError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(_emailError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                      ),
+                    ),
                   const SizedBox(height: 14),
-                  RideFlowTextField(controller: _phoneCtrl, label: 'Mobile Number', placeholder: '+91 98765 43210', keyboardType: TextInputType.phone),
+                  RideFlowTextField(
+                    controller: _phoneCtrl,
+                    label: 'Mobile Number (10-digit Indian)',
+                    placeholder: '+91 98765 43210',
+                    keyboardType: TextInputType.phone,
+                    onChanged: (_) {
+                      if (_phoneError != null || _isDuplicateError) {
+                        setState(() {
+                          _phoneError = null;
+                          _isDuplicateError = false;
+                        });
+                      }
+                    },
+                  ),
+                  if (_phoneError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(_phoneError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                      ),
+                    ),
                   const SizedBox(height: 14),
                   RideFlowTextField(controller: _cityCtrl, label: 'City', placeholder: 'Mumbai, MH'),
                   if (_selectedRole == UserRole.driver) ...[
@@ -574,7 +686,23 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                     ),
                   ],
                   const SizedBox(height: 14),
-                  RideFlowTextField(controller: _passCtrl, label: 'Password', placeholder: 'Min 8 characters', obscureText: true),
+                  RideFlowTextField(
+                    controller: _passCtrl,
+                    label: 'Password',
+                    placeholder: 'Min 6 characters',
+                    obscureText: true,
+                    onChanged: (_) {
+                      if (_passError != null) setState(() => _passError = null);
+                    },
+                  ),
+                  if (_passError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(_passError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                      ),
+                    ),
                   const SizedBox(height: 12),
                   CheckboxListTile(
                     value: _agreed,
@@ -608,9 +736,29 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(color: RideFlowColors.dangerRed),
                       ),
-                      child: Text(
-                        _submitError!,
-                        style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _submitError!,
+                            style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                          if (_isDuplicateError) ...[
+                            const SizedBox(height: 6),
+                            GestureDetector(
+                              onTap: () => context.go('/login'),
+                              child: const Text(
+                                'Switch to Login ->',
+                                style: TextStyle(
+                                  color: RideFlowColors.royalBlue,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  decoration: TextDecoration.underline,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],
@@ -620,20 +768,40 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                     onPressed: _agreed && !_submitting
                         ? () async {
                             final ctrl = ref.read(rideFlowProvider);
-                            if (_firstCtrl.text.trim().isEmpty || _emailCtrl.text.trim().isEmpty) {
-                              setState(() => _submitError = 'Please enter your First Name and Email.');
+                            final fullName = '${_firstCtrl.text.trim()} ${_lastCtrl.text.trim()}'.trim();
+                            final nameErr = Validators.validateName(fullName, fieldLabel: 'First / Full name');
+                            final emailErr = Validators.validateEmail(_emailCtrl.text);
+                            final phoneErr = Validators.validateIndianMobile(_phoneCtrl.text);
+                            final passErr = Validators.validatePassword(_passCtrl.text);
+
+                            if (nameErr != null || emailErr != null || phoneErr != null || passErr != null) {
+                              setState(() {
+                                _nameError = nameErr;
+                                _emailError = emailErr;
+                                _phoneError = phoneErr;
+                                _passError = passErr;
+                                _submitError = null;
+                                _isDuplicateError = false;
+                              });
                               return;
                             }
-                            if (_passCtrl.text.trim().length < 6) {
-                              setState(() => _submitError = 'Password must be at least 6 characters.');
-                              return;
-                            }
+
                             if (_selectedRole == UserRole.driver) {
                               final pub = ctrl.findPublisherById(_pubIdCtrl.text);
                               if (pub == null) {
                                 setState(() {
                                   _pubIdError = 'Invalid Publisher ID. Ask your Publisher for their unique Publisher ID.';
                                 });
+                                return;
+                              }
+                              final dlErr = Validators.validateIndianDrivingLicense(_dlCtrl.text);
+                              if (dlErr != null) {
+                                setState(() => _pubIdError = dlErr);
+                                return;
+                              }
+                              final aadErr = Validators.validateIndianAadhaar(_aadhaarCtrl.text);
+                              if (aadErr != null) {
+                                setState(() => _pubIdError = aadErr);
                                 return;
                               }
                               if ((_dlFrontPath ?? '').isEmpty ||
@@ -648,15 +816,21 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                             }
                             setState(() {
                               _submitting = true;
+                              _nameError = null;
+                              _emailError = null;
+                              _phoneError = null;
+                              _passError = null;
                               _submitError = null;
+                              _isDuplicateError = false;
                             });
                             try {
+                              final normalizedEmail = Validators.normalizeEmail(_emailCtrl.text);
                               await ctrl.registerUser(
-                                firstName: _firstCtrl.text,
-                                lastName: _lastCtrl.text,
-                                email: _emailCtrl.text,
-                                phone: _phoneCtrl.text,
-                                city: _cityCtrl.text,
+                                firstName: _firstCtrl.text.trim(),
+                                lastName: _lastCtrl.text.trim(),
+                                email: normalizedEmail,
+                                phone: Validators.normalizeIndianMobile(_phoneCtrl.text)!,
+                                city: _cityCtrl.text.trim(),
                                 password: _passCtrl.text,
                                 role: _selectedRole,
                                 publisherId: _selectedRole == UserRole.driver ? _pubIdCtrl.text : null,
@@ -667,18 +841,70 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                                 aadhaarFrontImage: _selectedRole == UserRole.driver ? _aadhaarFrontPath : null,
                                 aadhaarBackImage: _selectedRole == UserRole.driver ? _aadhaarBackPath : null,
                               );
+                              // Dispatch 6-digit Email OTP from reneu.ev@gmail.com immediately after registration
+                              final otpRes = await ctrl.sendEmailOtp(
+                                email: normalizedEmail,
+                                fullName: fullName,
+                                purpose: 'verification',
+                              );
                               if (!mounted) return;
                               setState(() => _submitting = false);
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('Account registered & synced to encrypted rideflow.rfdb!')),
+                                SnackBar(
+                                  content: Text(
+                                    otpRes.ok
+                                        ? 'Account registered! 6-digit OTP sent from ${otpRes.from} to $normalizedEmail.'
+                                        : 'Account registered, but OTP email failed: ${otpRes.error}',
+                                  ),
+                                  backgroundColor: otpRes.ok ? null : RideFlowColors.amber,
+                                ),
                               );
                               context.push('/otp');
+                            } on DuplicateEmailException catch (e) {
+                              if (!mounted) return;
+                              setState(() {
+                                _submitting = false;
+                                _emailError = e.message;
+                                _submitError = e.message;
+                                _isDuplicateError = true;
+                              });
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(e.message),
+                                  backgroundColor: RideFlowColors.dangerRed,
+                                  action: SnackBarAction(
+                                    label: 'Log In',
+                                    textColor: Colors.white,
+                                    onPressed: () => context.go('/login'),
+                                  ),
+                                ),
+                              );
+                            } on DuplicatePhoneException catch (e) {
+                              if (!mounted) return;
+                              setState(() {
+                                _submitting = false;
+                                _phoneError = e.message;
+                                _submitError = e.message;
+                                _isDuplicateError = true;
+                              });
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(e.message),
+                                  backgroundColor: RideFlowColors.dangerRed,
+                                  action: SnackBarAction(
+                                    label: 'Log In',
+                                    textColor: Colors.white,
+                                    onPressed: () => context.go('/login'),
+                                  ),
+                                ),
+                              );
                             } catch (e) {
                               if (!mounted) return;
                               final msg = e.toString().replaceFirst('Bad state: ', '');
                               setState(() {
                                 _submitting = false;
                                 _submitError = msg;
+                                _isDuplicateError = false;
                               });
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(content: Text(msg), backgroundColor: RideFlowColors.dangerRed),
@@ -707,7 +933,9 @@ class ForgotPasswordScreen extends ConsumerStatefulWidget {
 
 class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   final _emailCtrl = TextEditingController();
+  bool _sending = false;
   bool _sent = false;
+  String? _error;
 
   @override
   Widget build(BuildContext context) {
@@ -725,11 +953,23 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                   const Text('Enter your email address to reset your password', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
                   const SizedBox(height: 8),
                   const Text(
-                    'We will send a secure password recovery link to your registered RideFlow email.',
+                    'We will send a 6-digit password recovery OTP from reneu.ev@gmail.com to your registered RideFlow email.',
                     style: TextStyle(color: RideFlowColors.textSecondary, height: 1.4),
                   ),
                   const SizedBox(height: 24),
-                  RideFlowTextField(controller: _emailCtrl, label: 'Email', placeholder: 'you@example.com', keyboardType: TextInputType.emailAddress),
+                  RideFlowTextField(
+                    controller: _emailCtrl,
+                    label: 'Email',
+                    placeholder: 'you@example.com',
+                    keyboardType: TextInputType.emailAddress,
+                    onChanged: (_) {
+                      if (_error != null) setState(() => _error = null);
+                    },
+                  ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 8),
+                    Text(_error!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ],
                   const SizedBox(height: 12),
                   Center(
                     child: TextButton(
@@ -743,7 +983,10 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                       width: double.infinity,
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(color: RideFlowColors.emeraldTint, borderRadius: BorderRadius.circular(12)),
-                      child: const Text('Password reset link sent! Please check your inbox.', style: TextStyle(color: Color(0xFF065F46))),
+                      child: Text(
+                        '6-digit recovery OTP sent from reneu.ev@gmail.com to ${Validators.normalizeEmail(_emailCtrl.text)}! Please check your inbox.',
+                        style: const TextStyle(color: Color(0xFF065F46)),
+                      ),
                     ),
                   ],
                 ],
@@ -755,12 +998,32 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
               child: RideFlowPrimaryButton(
-                text: 'Submit',
+                text: _sending ? 'Sending OTP Email...' : 'Send Recovery OTP',
                 style: RideFlowButtonStyle.royalBlue,
-                onPressed: () async {
-                  await ref.read(rideFlowProvider).sendPasswordReset(_emailCtrl.text);
-                  setState(() => _sent = true);
-                },
+                onPressed: _sending
+                    ? null
+                    : () async {
+                        final emailErr = Validators.validateEmail(_emailCtrl.text);
+                        if (emailErr != null) {
+                          setState(() {
+                            _error = emailErr;
+                            _sent = false;
+                          });
+                          return;
+                        }
+                        setState(() {
+                          _sending = true;
+                          _error = null;
+                          _sent = false;
+                        });
+                        final res = await ref.read(rideFlowProvider).sendPasswordReset(_emailCtrl.text);
+                        if (!mounted) return;
+                        setState(() {
+                          _sending = false;
+                          _sent = res.ok;
+                          _error = res.ok ? null : (res.error ?? 'Could not send recovery email.');
+                        });
+                      },
               ),
             ),
           ),
@@ -770,7 +1033,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   }
 }
 
-/// Screen 08: OTP Verification
+/// Screen 08: Email OTP Verification (sent from reneu.ev@gmail.com)
 class OtpVerificationScreen extends ConsumerStatefulWidget {
   const OtpVerificationScreen({super.key});
 
@@ -780,31 +1043,143 @@ class OtpVerificationScreen extends ConsumerStatefulWidget {
 
 class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
   final _otpCtrl = TextEditingController();
+  final _emailCtrl = TextEditingController();
   int _seconds = 30;
+  bool _sending = false;
+  bool _verifying = false;
+  String? _statusMessage;
+  String? _errorMessage;
   Timer? _timer;
 
   @override
   void initState() {
     super.initState();
+    final ctrl = ref.read(rideFlowProvider);
+    final initialEmail = ctrl.emailForOtp.isNotEmpty ? ctrl.emailForOtp : ctrl.currentUser.email;
+    _emailCtrl.text = initialEmail;
+    _errorMessage = ctrl.lastOtpError;
+    if (ctrl.emailOtpSent && initialEmail.isNotEmpty) {
+      _statusMessage = '6-digit code sent from ${ctrl.otpSenderEmail} to $initialEmail';
+      _startCountdown();
+    } else {
+      _seconds = 0;
+    }
+  }
+
+  void _startCountdown() {
+    _timer?.cancel();
+    setState(() => _seconds = 30);
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_seconds > 0 && mounted) setState(() => _seconds--);
+      if (_seconds > 0 && mounted) {
+        setState(() => _seconds--);
+      } else {
+        _timer?.cancel();
+      }
     });
+  }
+
+  Future<void> _sendOrResendOtp() async {
+    final ctrl = ref.read(rideFlowProvider);
+    final targetEmail = _emailCtrl.text.trim().isNotEmpty
+        ? _emailCtrl.text.trim()
+        : (ctrl.emailForOtp.isNotEmpty ? ctrl.emailForOtp : ctrl.currentUser.email);
+
+    final emailErr = Validators.validateEmail(targetEmail);
+    if (emailErr != null) {
+      setState(() {
+        _errorMessage = emailErr;
+        _statusMessage = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _sending = true;
+      _errorMessage = null;
+    });
+    final res = await ctrl.sendEmailOtp(email: targetEmail, purpose: 'verification');
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      if (res.ok) {
+        _statusMessage = '6-digit OTP sent from ${res.from} to ${res.email}';
+        _errorMessage = null;
+      } else {
+        _errorMessage = res.error ?? 'Failed to send Email OTP.';
+      }
+    });
+    if (res.ok) {
+      _startCountdown();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Verification OTP sent from ${res.from} to ${res.email}')),
+      );
+    } else if (res.retryAfterSeconds != null && res.retryAfterSeconds! > 0) {
+      _timer?.cancel();
+      setState(() => _seconds = res.retryAfterSeconds!);
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (_seconds > 0 && mounted) {
+          setState(() => _seconds--);
+        } else {
+          _timer?.cancel();
+        }
+      });
+    }
+  }
+
+  Future<void> _verifyCode() async {
+    final ctrl = ref.read(rideFlowProvider);
+    final targetEmail = _emailCtrl.text.trim().isNotEmpty
+        ? _emailCtrl.text.trim()
+        : (ctrl.emailForOtp.isNotEmpty ? ctrl.emailForOtp : ctrl.currentUser.email);
+    final cleanCode = _otpCtrl.text.replaceAll(RegExp(r'\s+'), '');
+
+    if (cleanCode.length != 6) {
+      setState(() => _errorMessage = 'Please enter the 6-digit verification code sent to your email.');
+      return;
+    }
+
+    setState(() {
+      _verifying = true;
+      _errorMessage = null;
+    });
+    final res = await ctrl.verifyEmailOtp(cleanCode, email: targetEmail);
+    if (!mounted) return;
+    setState(() {
+      _verifying = false;
+      if (!res.ok || !res.verified) {
+        _errorMessage = res.error ?? 'Incorrect or expired OTP. Please try again.';
+      }
+    });
+    if (res.ok && res.verified) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Email ${res.email} verified successfully!'),
+          backgroundColor: RideFlowColors.emerald,
+        ),
+      );
+      context.push('/phone-email-verification');
+    }
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _otpCtrl.dispose();
+    _emailCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final phone = ref.watch(rideFlowProvider).phoneForOtp;
+    final ctrl = ref.watch(rideFlowProvider);
+    final activeEmail = _emailCtrl.text.trim().isNotEmpty
+        ? Validators.normalizeEmail(_emailCtrl.text)
+        : (ctrl.emailForOtp.isNotEmpty ? ctrl.emailForOtp : ctrl.currentUser.email);
     final code = _otpCtrl.text;
 
     return Scaffold(
       backgroundColor: RideFlowColors.surface,
-      appBar: RideFlowAppBar(title: 'OTP Verification', onBack: () => context.pop()),
+      appBar: RideFlowAppBar(title: 'Email OTP Verification', onBack: () => context.pop()),
       body: Column(
         children: [
           Expanded(
@@ -812,11 +1187,50 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
               padding: const EdgeInsets.all(24),
               child: Column(
                 children: [
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: RideFlowColors.softBlueTint,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: RideFlowColors.softBlueBorder),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.mark_email_read_outlined, size: 15, color: RideFlowColors.royalBlue),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            'From ${ctrl.otpSenderEmail}',
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: RideFlowColors.royalBlueDark),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
                   const Text('Enter Verification Code', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
                   const SizedBox(height: 8),
-                  Text('Enter the 6-digit code sent to $phone', textAlign: TextAlign.center, style: const TextStyle(color: RideFlowColors.textSecondary)),
-                  const SizedBox(height: 28),
+                  Text(
+                    activeEmail.isNotEmpty
+                        ? 'Enter the 6-digit OTP sent to $activeEmail'
+                        : 'Enter your email address to receive a 6-digit verification code',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: RideFlowColors.textSecondary),
+                  ),
+                  if (ctrl.emailForOtp.isEmpty && ctrl.currentUser.email.isEmpty) ...[
+                    const SizedBox(height: 16),
+                    RideFlowTextField(
+                      controller: _emailCtrl,
+                      label: 'Email ID',
+                      placeholder: 'you@example.com',
+                      keyboardType: TextInputType.emailAddress,
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
                   Stack(
                     alignment: Alignment.center,
                     children: [
@@ -848,18 +1262,68 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
                           controller: _otpCtrl,
                           maxLength: 6,
                           keyboardType: TextInputType.number,
-                          onChanged: (_) => setState(() {}),
+                          onChanged: (_) {
+                            setState(() {
+                              if (_errorMessage != null) _errorMessage = null;
+                            });
+                          },
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 20),
-                  TextButton(
-                    onPressed: _seconds == 0 ? () => setState(() => _seconds = 30) : null,
-                    child: Text(
-                      _seconds > 0 ? 'Resend Code in ${_seconds}s' : 'Resend Code',
-                      style: TextStyle(color: _seconds == 0 ? RideFlowColors.royalBlue : RideFlowColors.textMuted),
+                  if (_statusMessage != null && _errorMessage == null) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: RideFlowColors.emeraldTint,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        _statusMessage!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Color(0xFF065F46), fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
                     ),
+                  ],
+                  if (_errorMessage != null) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: RideFlowColors.dangerRedTint,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: RideFlowColors.dangerRed),
+                      ),
+                      child: Text(
+                        _errorMessage!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  TextButton(
+                    onPressed: (_seconds == 0 && !_sending) ? _sendOrResendOtp : null,
+                    child: Text(
+                      _sending
+                          ? 'Sending OTP from ${ctrl.otpSenderEmail}...'
+                          : (_seconds > 0
+                              ? 'Resend Email OTP in ${_seconds}s'
+                              : (ctrl.emailOtpSent ? 'Resend Email OTP' : 'Send Email OTP')),
+                      style: TextStyle(
+                        color: (_seconds == 0 && !_sending) ? RideFlowColors.royalBlue : RideFlowColors.textMuted,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Mobile SMS OTP verification will be activated once SMS gateway details are configured.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 11, color: RideFlowColors.textMuted),
                   ),
                 ],
               ),
@@ -870,12 +1334,9 @@ class _OtpVerificationScreenState extends ConsumerState<OtpVerificationScreen> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
               child: RideFlowPrimaryButton(
-                text: 'Next',
+                text: _verifying ? 'Verifying OTP...' : 'Verify Email OTP',
                 style: RideFlowButtonStyle.royalBlue,
-                onPressed: () async {
-                  final ok = await ref.read(rideFlowProvider).verifyOtp(_otpCtrl.text);
-                  if (ok && context.mounted) context.push('/phone-email-verification');
-                },
+                onPressed: _verifying ? null : _verifyCode,
               ),
             ),
           ),
@@ -1061,17 +1522,20 @@ class PhoneEmailVerificationScreen extends ConsumerWidget {
                   ),
                   const SizedBox(height: 18),
                   _VerifyRow(
-                    icon: Icons.phone_android_rounded,
-                    title: 'Phone Verification',
-                    subtitle: user.phone,
-                    verified: user.verification.phoneVerified,
+                    icon: Icons.email_outlined,
+                    title: 'Email Verification',
+                    subtitle: user.email.isNotEmpty ? user.email : 'Verified via OTP from reneu.ev@gmail.com',
+                    verified: user.verification.emailVerified,
+                    statusLabel: user.verification.emailVerified ? 'Verified' : 'Verify via OTP',
+                    onTap: user.verification.emailVerified ? null : () => context.push('/otp'),
                   ),
                   const SizedBox(height: 12),
                   _VerifyRow(
-                    icon: Icons.email_outlined,
-                    title: 'Email Verification',
-                    subtitle: user.email,
-                    verified: user.verification.emailVerified,
+                    icon: Icons.phone_android_rounded,
+                    title: 'Mobile Number Verification',
+                    subtitle: user.phone.isNotEmpty ? '${user.phone} • SMS OTP coming soon' : 'SMS OTP coming soon',
+                    verified: user.verification.phoneVerified,
+                    statusLabel: user.verification.phoneVerified ? 'Verified' : 'Coming Soon',
                   ),
                 ],
               ),
@@ -1103,37 +1567,61 @@ class _VerifyRow extends StatelessWidget {
   final String title;
   final String subtitle;
   final bool verified;
+  final String? statusLabel;
+  final VoidCallback? onTap;
 
-  const _VerifyRow({required this.icon, required this.title, required this.subtitle, required this.verified});
+  const _VerifyRow({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.verified,
+    this.statusLabel,
+    this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return RideFlowCard(
-      child: Row(
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(color: RideFlowColors.softBlueTint, borderRadius: BorderRadius.circular(12)),
-            child: Icon(icon, color: RideFlowColors.royalBlue),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                Text(subtitle, style: const TextStyle(fontSize: 12, color: RideFlowColors.textSecondary)),
-              ],
+    return GestureDetector(
+      onTap: onTap,
+      child: RideFlowCard(
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(color: RideFlowColors.softBlueTint, borderRadius: BorderRadius.circular(12)),
+              child: Icon(icon, color: RideFlowColors.royalBlue),
             ),
-          ),
-          Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: verified ? RideFlowColors.emerald : RideFlowColors.border),
-            child: const Icon(Icons.check, color: Colors.white, size: 16),
-          ),
-        ],
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  Text(subtitle, style: const TextStyle(fontSize: 12, color: RideFlowColors.textSecondary)),
+                  if (statusLabel != null && !verified) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      statusLabel!,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: onTap != null ? RideFlowColors.royalBlue : RideFlowColors.amber,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: verified ? RideFlowColors.emerald : RideFlowColors.border),
+              child: Icon(verified ? Icons.check : Icons.schedule, color: Colors.white, size: 16),
+            ),
+          ],
+        ),
       ),
     );
   }

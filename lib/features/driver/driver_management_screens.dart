@@ -223,7 +223,7 @@ class DriverDashboardScreen extends ConsumerWidget {
   }
 
   void _openReassignDialog(BuildContext context, RideFlowController ctrl, Ride ride) {
-    final available = ctrl.availableApprovedDrivers;
+    final available = ctrl.approvedDriversForActivePublisher;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -236,7 +236,10 @@ class DriverDashboardScreen extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Assign Backup Approved Driver', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+              Text(
+                ride.assignedDriverId.isEmpty ? 'Assign Approved Driver' : 'Reassign Approved Driver',
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              ),
               const SizedBox(height: 4),
               Text(
                 'Route: ${ride.origin.city} → ${ride.destination.city} (${ride.departureDate})',
@@ -244,14 +247,14 @@ class DriverDashboardScreen extends ConsumerWidget {
               ),
               const SizedBox(height: 12),
               if (available.isEmpty)
-                const Text('No online approved drivers available right now.', style: TextStyle(color: RideFlowColors.dangerRed))
+                const Text('No Admin-approved drivers registered under your Publisher ID yet.', style: TextStyle(color: RideFlowColors.dangerRed))
               else
                 ...available.map(
                   (d) => Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: SelectableOptionCard(
                       title: d.fullName,
-                      subtitle: '${d.homeTerminal} • DL Verified • ★ ${d.rating}',
+                      subtitle: '${d.isShiftActive ? "Online" : "Offline"} • ${d.homeTerminal} • DL Verified • ★ ${d.rating}',
                       selected: d.driverId == ride.assignedDriverId,
                       icon: Icons.verified_user_outlined,
                       onTap: () {
@@ -261,7 +264,7 @@ class DriverDashboardScreen extends ConsumerWidget {
                           SnackBar(
                             content: Text(
                               ok
-                                  ? 'Reassigned ${d.fullName} (${d.assignedPublisherId}) — status set to awaiting_driver.'
+                                  ? 'Assigned ${d.fullName} (${d.assignedPublisherId}) — ride remains live for bookings.'
                                   : 'Cannot assign driver outside your Publisher ID.',
                             ),
                           ),
@@ -719,7 +722,9 @@ class DriverDashboardScreen extends ConsumerWidget {
               RideStatus.awaitingDriver => (RideFlowColors.amberTint, RideFlowColors.amber),
               RideStatus.draft || RideStatus.cancelled => (RideFlowColors.dangerRedTint, RideFlowColors.dangerRed),
             };
-            final needsReassign = myRide.status == RideStatus.draft || myRide.status == RideStatus.awaitingDriver;
+            final needsReassign = myRide.assignedDriverId.isEmpty ||
+                myRide.status == RideStatus.draft ||
+                myRide.status == RideStatus.awaitingDriver;
 
             return Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
@@ -763,7 +768,7 @@ class DriverDashboardScreen extends ConsumerWidget {
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: RideFlowPrimaryButton(
-                          text: 'Assign Backup Approved Driver',
+                          text: myRide.assignedDriverId.isEmpty ? 'Assign Approved Driver' : 'Assign Backup Approved Driver',
                           icon: Icons.swap_horiz_rounded,
                           style: RideFlowButtonStyle.royalBlue,
                           onPressed: () => _openReassignDialog(context, ctrl, myRide),

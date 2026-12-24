@@ -27,6 +27,7 @@ dependencies:
   cloud_functions: ^5.3.0
   cryptography: ^2.7.0
   url_launcher: ^6.3.1
+  google_mlkit_text_recognition: ^0.14.0
 
 dev_dependencies:
   flutter_test:

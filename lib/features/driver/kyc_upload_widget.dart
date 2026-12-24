@@ -173,6 +173,19 @@ class DriverKycDocsUploader extends StatelessWidget {
             ),
           ],
         ),
+        const SizedBox(height: 8),
+        const Row(
+          children: [
+            Icon(Icons.document_scanner_outlined, size: 14, color: RideFlowColors.royalBlue),
+            SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                'On-device OCR checks that uploaded DL & Aadhaar photos match the numbers entered before Admin review.',
+                style: TextStyle(fontSize: 11, color: RideFlowColors.textSecondary),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }
