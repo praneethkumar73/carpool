@@ -206,16 +206,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   UserRole _selectedRole = UserRole.passenger;
   bool _obscure = true;
   bool _loading = false;
+  bool _biometricLoading = false;
   String? _emailError;
   String? _passError;
   String? _authError;
 
   Future<void> _signIn() async {
-    final emailErr = Validators.validateEmail(_emailCtrl.text);
+    final idErr = Validators.validateEmailOrIndianMobile(_emailCtrl.text);
     final passErr = Validators.validatePassword(_passwordCtrl.text);
-    if (emailErr != null || passErr != null) {
+    if (idErr != null || passErr != null) {
       setState(() {
-        _emailError = emailErr;
+        _emailError = idErr;
         _passError = passErr;
         _authError = null;
       });
@@ -230,8 +231,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     });
     final ctrl = ref.read(rideFlowProvider);
     try {
-      await ctrl.signInWithEmail(
-        Validators.normalizeEmail(_emailCtrl.text),
+      await ctrl.signInWithIdentifier(
+        _emailCtrl.text.trim(),
         _passwordCtrl.text,
         role: _selectedRole,
       );
@@ -251,8 +252,36 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
+  Future<void> _signInWithBiometrics() async {
+    setState(() {
+      _biometricLoading = true;
+      _authError = null;
+    });
+    final ctrl = ref.read(rideFlowProvider);
+    try {
+      await ctrl.signInWithDeviceBiometrics(role: _selectedRole);
+      if (!mounted) return;
+      setState(() => _biometricLoading = false);
+      context.go(ctrl.routeForRole(ctrl.activeRole));
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e.toString().replaceFirst('Bad state: ', '');
+      setState(() {
+        _biometricLoading = false;
+        _authError = msg;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: RideFlowColors.dangerRed),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final ctrl = ref.watch(rideFlowProvider);
+    final linkedUser = ctrl.quickLoginUser;
+    final hasQuickLogin = ctrl.canUseDevicePinOrBiometricLogin;
+
     return Scaffold(
       backgroundColor: RideFlowColors.surface,
       body: SafeArea(
@@ -298,9 +327,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               const SizedBox(height: 20),
               RideFlowTextField(
                 controller: _emailCtrl,
-                label: 'Email',
-                placeholder: 'you@example.com',
-                keyboardType: TextInputType.emailAddress,
+                label: 'Email ID or Mobile Number',
+                placeholder: 'you@example.com or +91 98765 43210',
+                leadingIcon: Icons.person_outline,
+                keyboardType: TextInputType.text,
                 onChanged: (_) {
                   if (_emailError != null || _authError != null) {
                     setState(() {
@@ -333,6 +363,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   }
                 },
                 trailing: IconButton(
+                  tooltip: _obscure ? 'Show password' : 'Hide password',
                   icon: Icon(_obscure ? Icons.visibility_off : Icons.visibility, color: RideFlowColors.textMuted),
                   onPressed: () => setState(() => _obscure = !_obscure),
                 ),
@@ -362,9 +393,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               RideFlowPrimaryButton(
                 text: _loading ? 'Signing In...' : 'Sign In',
                 style: RideFlowButtonStyle.royalBlue,
-                onPressed: _loading ? null : _signIn,
+                onPressed: (_loading || _biometricLoading) ? null : _signIn,
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
+              RideFlowOutlinedButton(
+                text: _biometricLoading
+                    ? 'Verifying Fingerprint / PIN...'
+                    : (hasQuickLogin && linkedUser != null
+                        ? 'Fingerprint / Device PIN (${linkedUser.email.isNotEmpty ? linkedUser.email : linkedUser.phone})'
+                        : 'Login with Fingerprint / Device PIN'),
+                icon: Icons.fingerprint_rounded,
+                textColor: RideFlowColors.deepNavy,
+                onPressed: (_loading || _biometricLoading) ? null : _signInWithBiometrics,
+              ),
+              const SizedBox(height: 10),
               TextButton(
                 onPressed: () => context.push('/forgot-password'),
                 child: const Text('Forgot Password?', style: TextStyle(color: RideFlowColors.royalBlue, fontWeight: FontWeight.w600)),
@@ -386,6 +428,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 children: [
                   _SocialCircle(
                     label: 'OTP',
+                    semanticsLabel: 'Login with Email OTP',
                     bg: RideFlowColors.royalBlue,
                     fg: Colors.white,
                     onTap: () => context.push('/otp'),
@@ -393,6 +436,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   const SizedBox(width: 20),
                   _SocialCircle(
                     label: 'G',
+                    semanticsLabel: 'Sign in with Google',
                     bg: Colors.white,
                     fg: RideFlowColors.textPrimary,
                     bordered: true,
@@ -404,14 +448,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                   const SizedBox(width: 20),
                   _SocialCircle(
-                    label: 'ID',
+                    label: 'PIN',
+                    semanticsLabel: 'Login with Device PIN or Fingerprint',
                     bg: RideFlowColors.midnightNavy,
                     fg: Colors.white,
-                    onTap: () async {
-                      final ctrl = ref.read(rideFlowProvider);
-                      await ctrl.signInWithGoogle(role: _selectedRole);
-                      if (context.mounted) context.go(ctrl.routeForRole(_selectedRole));
-                    },
+                    onTap: _signInWithBiometrics,
                   ),
                 ],
               ),
@@ -421,8 +462,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   const Text("Don't have an account? ", style: TextStyle(color: RideFlowColors.textSecondary)),
-                  GestureDetector(
-                    onTap: () => context.push('/register'),
+                  TextButton(
+                    onPressed: () => context.push('/register'),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
                     child: const Text('Sign Up', style: TextStyle(color: RideFlowColors.royalBlue, fontWeight: FontWeight.w700)),
                   ),
                 ],
@@ -437,28 +482,40 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
 class _SocialCircle extends StatelessWidget {
   final String label;
+  final String semanticsLabel;
   final Color bg;
   final Color fg;
   final bool bordered;
   final VoidCallback onTap;
 
-  const _SocialCircle({required this.label, required this.bg, required this.fg, this.bordered = false, required this.onTap});
+  const _SocialCircle({
+    required this.label,
+    required this.semanticsLabel,
+    required this.bg,
+    required this.fg,
+    this.bordered = false,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 50,
-        height: 50,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: bg,
-          border: bordered ? Border.all(color: RideFlowColors.border) : null,
-          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 6, offset: const Offset(0, 2))],
+    return Semantics(
+      label: semanticsLabel,
+      button: true,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 50,
+          height: 50,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: bg,
+            border: bordered ? Border.all(color: RideFlowColors.border) : null,
+            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 6, offset: const Offset(0, 2))],
+          ),
+          alignment: Alignment.center,
+          child: Text(label, style: TextStyle(color: fg, fontWeight: FontWeight.w800, fontSize: 15)),
         ),
-        alignment: Alignment.center,
-        child: Text(label, style: TextStyle(color: fg, fontWeight: FontWeight.w800, fontSize: 15)),
       ),
     );
   }
@@ -554,7 +611,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                   const SizedBox(height: 14),
                   RideFlowTextField(
                     controller: _emailCtrl,
-                    label: 'Email',
+                    label: 'Email ID * (Mandatory • OTP Verification)',
                     placeholder: 'aarav@example.com',
                     keyboardType: TextInputType.emailAddress,
                     onChanged: (_) {
@@ -577,7 +634,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                   const SizedBox(height: 14),
                   RideFlowTextField(
                     controller: _phoneCtrl,
-                    label: 'Mobile Number (10-digit Indian)',
+                    label: 'Mobile Number * (Mandatory • 10-digit Indian)',
                     placeholder: '+91 98765 43210',
                     keyboardType: TextInputType.phone,
                     onChanged: (_) {

@@ -7,10 +7,12 @@ import 'routing/app_router.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Hydrate saved login session, profile, active route, and workspace state BEFORE first frame
-  // so switching to another app or Android process restart NEVER resets the user back to Splash/Login.
+  // Hydrate saved workspace data & linked quick-login profile BEFORE first frame,
+  // while always requiring Login (Email/Mobile + Password OR Fingerprint/Device PIN)
+  // whenever the app is closed and relaunched. Switching to another app without closing
+  // keeps the live Activity intact in memory so nothing is lost.
   final controller = RideFlowController(autoLoadSession: false);
-  await controller.hydrateFromStorage();
+  await controller.hydrateFromStorage(requireLoginOnColdStart: true);
 
   runApp(
     ProviderScope(

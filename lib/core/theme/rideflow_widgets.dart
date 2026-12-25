@@ -90,27 +90,31 @@ class RideFlowAppBar extends StatelessWidget implements PreferredSizeWidget {
       elevation: 0,
       leading: onBack != null
           ? IconButton(
+              tooltip: isClose ? 'Close' : 'Back',
               icon: Icon(isClose ? Icons.close : Icons.arrow_back_ios_new_rounded, size: 20),
               onPressed: onBack,
             )
           : null,
-      title: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: RideFlowColors.textPrimary),
-          ),
-          if (subtitle != null && subtitle!.isNotEmpty)
+      title: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.25,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
             Text(
-              subtitle!,
+              title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: RideFlowColors.royalBlue),
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: RideFlowColors.textPrimary),
             ),
-        ],
+            if (subtitle != null && subtitle!.isNotEmpty)
+              Text(
+                subtitle!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: RideFlowColors.royalBlue),
+              ),
+          ],
+        ),
       ),
       actions: trailing != null ? [trailing!, const SizedBox(width: 8)] : null,
       bottom: const PreferredSize(
@@ -508,12 +512,14 @@ class RideFlowBottomBar extends StatelessWidget {
   final RideFlowTab selectedTab;
   final ValueChanged<RideFlowTab> onSelectTab;
   final bool useNavyFab;
+  final bool showPublishFab;
 
   const RideFlowBottomBar({
     super.key,
     required this.selectedTab,
     required this.onSelectTab,
     this.useNavyFab = false,
+    this.showPublishFab = true,
   });
 
   @override
@@ -521,7 +527,7 @@ class RideFlowBottomBar extends StatelessWidget {
     return SafeArea(
       top: false,
       child: SizedBox(
-        height: 78,
+        height: showPublishFab ? 78 : 64,
         child: Stack(
           clipBehavior: Clip.none,
           alignment: Alignment.bottomCenter,
@@ -550,7 +556,7 @@ class RideFlowBottomBar extends StatelessWidget {
                       onTap: () => onSelectTab(RideFlowTab.search),
                     ),
                   ),
-                  const SizedBox(width: 64),
+                  if (showPublishFab) const SizedBox(width: 64),
                   Expanded(
                     child: _NavItem(
                       icon: Icons.chat_bubble_outline_rounded,
@@ -570,29 +576,34 @@ class RideFlowBottomBar extends StatelessWidget {
                 ],
               ),
             ),
-            Positioned(
-              top: 0,
-              child: GestureDetector(
-                onTap: () => onSelectTab(RideFlowTab.publish),
-                child: Container(
-                  width: 56,
-                  height: 56,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: useNavyFab ? RideFlowColors.deepNavy : RideFlowColors.royalBlue,
-                    border: Border.all(color: Colors.white, width: 3),
-                    boxShadow: [
-                      BoxShadow(
-                        color: RideFlowColors.midnightNavy.withValues(alpha: 0.25),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
+            if (showPublishFab)
+              Positioned(
+                top: 0,
+                child: Semantics(
+                  label: 'Publish ride',
+                  button: true,
+                  child: GestureDetector(
+                    onTap: () => onSelectTab(RideFlowTab.publish),
+                    child: Container(
+                      width: 56,
+                      height: 56,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: useNavyFab ? RideFlowColors.deepNavy : RideFlowColors.royalBlue,
+                        border: Border.all(color: Colors.white, width: 3),
+                        boxShadow: [
+                          BoxShadow(
+                            color: RideFlowColors.midnightNavy.withValues(alpha: 0.25),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
                       ),
-                    ],
+                      child: const Icon(Icons.add, color: Colors.white, size: 28),
+                    ),
                   ),
-                  child: const Icon(Icons.add, color: Colors.white, size: 28),
                 ),
               ),
-            ),
           ],
         ),
       ),
@@ -611,23 +622,32 @@ class _NavItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = selected ? RideFlowColors.royalBlue : RideFlowColors.textMuted;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: color, size: 22),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11, fontWeight: selected ? FontWeight.w600 : FontWeight.w400, color: color),
+    return Semantics(
+      label: label,
+      button: true,
+      selected: selected,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, color: color, size: 22),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, fontWeight: selected ? FontWeight.w600 : FontWeight.w400, color: color),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -656,41 +676,51 @@ class RoleSwitcherPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: () => _openRoleSheet(context),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: darkHeader ? Colors.white.withValues(alpha: 0.16) : RideFlowColors.softBlueTint,
-          borderRadius: BorderRadius.circular(50),
-          border: Border.all(
-            color: darkHeader ? Colors.white.withValues(alpha: 0.25) : RideFlowColors.softBlueBorder,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              iconForRole(activeRole),
-              size: 14,
-              color: darkHeader ? Colors.white : RideFlowColors.royalBlue,
-            ),
-            const SizedBox(width: 5),
-            Text(
-              activeRole.label,
-              style: TextStyle(
-                color: darkHeader ? Colors.white : RideFlowColors.royalBlueDark,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
+    return Semantics(
+      label: 'Switch role, current role ${activeRole.label}',
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _openRoleSheet(context),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+          child: Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: darkHeader ? Colors.white.withValues(alpha: 0.16) : RideFlowColors.softBlueTint,
+                borderRadius: BorderRadius.circular(50),
+                border: Border.all(
+                  color: darkHeader ? Colors.white.withValues(alpha: 0.25) : RideFlowColors.softBlueBorder,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    iconForRole(activeRole),
+                    size: 14,
+                    color: darkHeader ? Colors.white : RideFlowColors.royalBlue,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    activeRole.label,
+                    style: TextStyle(
+                      color: darkHeader ? Colors.white : RideFlowColors.royalBlueDark,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: darkHeader ? Colors.white : RideFlowColors.royalBlue,
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 2),
-            Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 16,
-              color: darkHeader ? Colors.white : RideFlowColors.royalBlue,
-            ),
-          ],
+          ),
         ),
       ),
     );

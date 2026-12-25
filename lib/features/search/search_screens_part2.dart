@@ -534,6 +534,17 @@ class DriverPublicProfileScreen extends ConsumerWidget {
     final ctrl = ref.watch(rideFlowProvider);
     final ride = ctrl.getRideById(rideId);
     final driver = ride.driver;
+    final v = driver.verification;
+    final isGovIdVerified = v.governmentIdStatus == VerificationStatus.verified &&
+        v.driverLicenseStatus == VerificationStatus.verified;
+    final isVerifiedDriver = v.isFullyVerified;
+    final contactLabel = (v.phoneVerified && v.emailVerified)
+        ? 'Phone & Email Verified'
+        : v.phoneVerified
+            ? 'Phone Verified • Email Pending'
+            : v.emailVerified
+                ? 'Email Verified • Phone Pending'
+                : 'Phone & Email Verification Pending';
 
     return Scaffold(
       backgroundColor: RideFlowColors.surface,
@@ -549,11 +560,15 @@ class DriverPublicProfileScreen extends ConsumerWidget {
                   color: RideFlowColors.softBlueTint,
                   alignment: Alignment.topLeft,
                   padding: EdgeInsets.only(top: MediaQuery.of(context).padding.top + 4, left: 6),
-                  child: IconButton(icon: const Icon(Icons.arrow_back_ios_new_rounded), onPressed: () => context.pop()),
+                  child: IconButton(
+                    tooltip: 'Back',
+                    icon: const Icon(Icons.arrow_back_ios_new_rounded),
+                    onPressed: () => context.pop(),
+                  ),
                 ),
                 Align(
                   alignment: Alignment.bottomCenter,
-                  child: UserAvatarBadge(initials: driver.initials, size: 88, isVerified: true),
+                  child: UserAvatarBadge(initials: driver.initials, size: 88, isVerified: isVerifiedDriver),
                 ),
               ],
             ),
@@ -564,16 +579,28 @@ class DriverPublicProfileScreen extends ConsumerWidget {
               children: [
                 Center(child: Text(driver.fullName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800))),
                 const SizedBox(height: 6),
-                const Center(
-                  child: StatusPill(text: 'Verified Driver', backgroundColor: RideFlowColors.softBlueTint, textColor: RideFlowColors.royalBlue),
+                Center(
+                  child: StatusPill(
+                    text: isVerifiedDriver ? 'Verified Driver' : 'Verification Pending',
+                    backgroundColor: isVerifiedDriver ? RideFlowColors.softBlueTint : RideFlowColors.amberTint,
+                    textColor: isVerifiedDriver ? RideFlowColors.royalBlue : RideFlowColors.amber,
+                  ),
                 ),
                 const SizedBox(height: 18),
                 RideFlowCard(
                   child: Column(
                     children: [
-                      const _CheckLine(Icons.verified_user, 'Government ID (Aadhaar / DL) Verified'),
+                      _CheckLine(
+                        isGovIdVerified ? Icons.verified_user : Icons.hourglass_top_rounded,
+                        isGovIdVerified
+                            ? 'Government ID (Aadhaar / DL) Verified'
+                            : 'Government ID (Aadhaar / DL) Pending Verification',
+                      ),
                       const SizedBox(height: 10),
-                      const _CheckLine(Icons.mark_email_read, 'Phone & Email Verified'),
+                      _CheckLine(
+                        (v.phoneVerified && v.emailVerified) ? Icons.mark_email_read : Icons.pending_outlined,
+                        contactLabel,
+                      ),
                       const SizedBox(height: 10),
                       _CheckLine(Icons.directions_car, '${driver.ridesPublished} Trips • Member since ${driver.memberSince}'),
                     ],
@@ -862,6 +889,7 @@ class _SeatLegend extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Container(
           width: 14,

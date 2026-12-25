@@ -196,7 +196,7 @@ class _DriverPortalScreenState extends ConsumerState<DriverPortalScreen> {
         children: [
           Container(
             width: double.infinity,
-            padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 14, 16, 20),
+            padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 10, 12, 16),
             decoration: const BoxDecoration(
               color: RideFlowColors.midnightNavy,
               borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
@@ -225,7 +225,7 @@ class _DriverPortalScreenState extends ConsumerState<DriverPortalScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 4),
                     RoleSwitcherPill(
                       activeRole: ctrl.activeRole,
                       onSelectRole: (role) async {
@@ -234,20 +234,20 @@ class _DriverPortalScreenState extends ConsumerState<DriverPortalScreen> {
                       },
                     ),
                     IconButton(
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                      padding: const EdgeInsets.only(left: 4),
+                      tooltip: 'Notifications',
+                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                      padding: EdgeInsets.zero,
                       icon: const Icon(Icons.notifications_none_rounded, color: Colors.white),
                       onPressed: () => context.push('/notifications'),
                     ),
                   ],
                 ),
                 if (ctrl.drivers.isNotEmpty) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
                   const Text('Registered Drivers:', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 4),
                   SizedBox(
-                    height: 36,
+                    height: 48,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       itemCount: ctrl.drivers.length,
@@ -255,28 +255,40 @@ class _DriverPortalScreenState extends ConsumerState<DriverPortalScreen> {
                       itemBuilder: (_, i) {
                         final d = ctrl.drivers[i];
                         final selected = d.driverId == driver?.driverId;
-                        return GestureDetector(
-                          onTap: () => ctrl.selectActiveDriver(d.driverId),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: selected ? RideFlowColors.royalBlue : Colors.white.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(50),
-                              border: Border.all(color: selected ? RideFlowColors.skyAccent : Colors.white24),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  d.approvalStatus == DriverApprovalStatus.approved ? Icons.verified_user : Icons.hourglass_top,
-                                  size: 13,
-                                  color: d.approvalStatus == DriverApprovalStatus.approved ? RideFlowColors.emerald : RideFlowColors.amber,
+                        return Semantics(
+                          label: 'Select driver ${d.fullName}',
+                          button: true,
+                          selected: selected,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => ctrl.selectActiveDriver(d.driverId),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+                              child: Center(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: selected ? RideFlowColors.royalBlue : Colors.white.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(50),
+                                    border: Border.all(color: selected ? RideFlowColors.skyAccent : Colors.white24),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        d.approvalStatus == DriverApprovalStatus.approved ? Icons.verified_user : Icons.hourglass_top,
+                                        size: 13,
+                                        color: d.approvalStatus == DriverApprovalStatus.approved ? RideFlowColors.emerald : RideFlowColors.amber,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        d.fullName.split(' ').first,
+                                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  d.fullName.split(' ').first,
-                                  style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
-                                ),
-                              ],
+                              ),
                             ),
                           ),
                         );
@@ -623,9 +635,16 @@ class _DriverPortalScreenState extends ConsumerState<DriverPortalScreen> {
                                     icon: Icons.check_circle_outline,
                                     style: RideFlowButtonStyle.emerald,
                                     onPressed: () {
-                                      ctrl.acceptRideAssignment(ride.id);
+                                      final ok = ctrl.acceptRideAssignment(ride.id);
                                       ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(content: Text('${ride.origin.city} → ${ride.destination.city} is now PUBLISHED!')),
+                                        SnackBar(
+                                          content: Text(
+                                            ok
+                                                ? '${ride.origin.city} → ${ride.destination.city} is now PUBLISHED!'
+                                                : 'Cannot accept assignment: driver/vehicle ineligible or schedule conflict.',
+                                          ),
+                                          backgroundColor: ok ? RideFlowColors.emerald : RideFlowColors.dangerRed,
+                                        ),
                                       );
                                     },
                                   ),

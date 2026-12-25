@@ -125,6 +125,24 @@ abstract final class Validators {
     return null;
   }
 
+  /// Returns `true` when [raw] looks like an email login identifier (contains `@`).
+  static bool isEmailIdentifier(String raw) => raw.trim().contains('@');
+
+  /// Validates a login identifier that may be EITHER a valid Email ID OR a valid 10-digit Indian mobile number.
+  static String? validateEmailOrIndianMobile(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return 'Please enter your Email ID or 10-digit mobile number.';
+    }
+    if (isEmailIdentifier(trimmed)) {
+      return validateEmail(trimmed);
+    }
+    if (normalizeIndianMobile(trimmed) != null) {
+      return null;
+    }
+    return 'Enter a valid Email ID (name@example.com) or 10-digit Indian mobile number.';
+  }
+
   /// Validates a name field (non-empty, trimmed, minimum 2 characters).
   static String? validateName(String raw, {String fieldLabel = 'Full name'}) {
     final trimmed = raw.trim();

@@ -295,7 +295,8 @@ class DriverDashboardScreen extends ConsumerWidget {
         bottomNavigationBar: RideFlowBottomBar(
           selectedTab: RideFlowTab.home,
           useNavyFab: true,
-          onSelectTab: (tab) => handleBottomTabNav(context, tab),
+          showPublishFab: true,
+          onSelectTab: (tab) => handleBottomTabNav(context, tab, activeRole: ctrl.activeRole),
         ),
         body: ListView(
           padding: const EdgeInsets.only(bottom: 24),
@@ -327,9 +328,9 @@ class DriverDashboardScreen extends ConsumerWidget {
                     },
                   ),
                   IconButton(
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                    padding: const EdgeInsets.only(left: 4),
+                    tooltip: 'Notifications',
+                    constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                    padding: EdgeInsets.zero,
                     icon: const Icon(Icons.notifications_none_rounded, color: Colors.white),
                     onPressed: () => context.push('/notifications'),
                   ),
@@ -378,7 +379,8 @@ class DriverDashboardScreen extends ConsumerWidget {
       bottomNavigationBar: RideFlowBottomBar(
         selectedTab: RideFlowTab.home,
         useNavyFab: true,
-        onSelectTab: (tab) => handleBottomTabNav(context, tab),
+        showPublishFab: true,
+        onSelectTab: (tab) => handleBottomTabNav(context, tab, activeRole: ctrl.activeRole),
       ),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 24),
@@ -388,7 +390,7 @@ class DriverDashboardScreen extends ConsumerWidget {
             children: [
               Container(
                 width: double.infinity,
-                padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 14, 16, 130),
+                padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 10, 12, 130),
                 decoration: const BoxDecoration(
                   color: RideFlowColors.midnightNavy,
                   borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
@@ -399,36 +401,45 @@ class DriverDashboardScreen extends ConsumerWidget {
                     Row(
                       children: [
                         Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(pub.companyName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
-                              Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      'ID: ${pub.publisherId}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(color: RideFlowColors.skyAccent, fontSize: 12, fontWeight: FontWeight.w700),
+                          child: Semantics(
+                            label: 'Copy Publisher ID ${pub.publisherId}',
+                            button: true,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                Clipboard.setData(ClipboardData(text: pub.publisherId));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Copied Publisher ID ${pub.publisherId} — share with your drivers!')),
+                                );
+                              },
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(minHeight: 48),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(pub.companyName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            'ID: ${pub.publisherId}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(color: RideFlowColors.skyAccent, fontSize: 12, fontWeight: FontWeight.w700),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 5),
+                                        const Icon(Icons.copy_rounded, color: Colors.white70, size: 14),
+                                      ],
                                     ),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  GestureDetector(
-                                    onTap: () {
-                                      Clipboard.setData(ClipboardData(text: pub.publisherId));
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(content: Text('Copied Publisher ID ${pub.publisherId} — share with your drivers!')),
-                                      );
-                                    },
-                                    child: const Icon(Icons.copy_rounded, color: Colors.white70, size: 14),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ],
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 4),
                         RoleSwitcherPill(
                           activeRole: ctrl.activeRole,
                           onSelectRole: (role) async {
@@ -437,57 +448,78 @@ class DriverDashboardScreen extends ConsumerWidget {
                           },
                         ),
                         IconButton(
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                          padding: const EdgeInsets.only(left: 4),
+                          tooltip: 'Notifications',
+                          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                          padding: EdgeInsets.zero,
                           icon: const Icon(Icons.notifications_none_rounded, color: Colors.white),
                           onPressed: () => context.push('/notifications'),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 6),
                     SizedBox(
-                      height: 32,
+                      height: 48,
                       child: ListView.separated(
                         scrollDirection: Axis.horizontal,
                         itemCount: ctrl.publishers.length + 1,
                         separatorBuilder: (_, __) => const SizedBox(width: 8),
                         itemBuilder: (_, i) {
                           if (i == ctrl.publishers.length) {
-                            return GestureDetector(
-                              onTap: () => _openCreatePublisherSheet(context, ctrl),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                decoration: BoxDecoration(
-                                  color: RideFlowColors.emerald.withValues(alpha: 0.25),
-                                  borderRadius: BorderRadius.circular(50),
-                                  border: Border.all(color: RideFlowColors.emerald),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.add, size: 13, color: Colors.white),
-                                    SizedBox(width: 4),
-                                    Text('New Publisher', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
-                                  ],
+                            return Semantics(
+                              label: 'Create new publisher fleet account',
+                              button: true,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => _openCreatePublisherSheet(context, ctrl),
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+                                  child: Center(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      decoration: BoxDecoration(
+                                        color: RideFlowColors.emerald.withValues(alpha: 0.25),
+                                        borderRadius: BorderRadius.circular(50),
+                                        border: Border.all(color: RideFlowColors.emerald),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.add, size: 13, color: Colors.white),
+                                          SizedBox(width: 4),
+                                          Text('New Publisher', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             );
                           }
                           final p = ctrl.publishers[i];
                           final active = p.publisherId == pub.publisherId;
-                          return GestureDetector(
-                            onTap: () => ctrl.selectActivePublisher(p.publisherId),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                              decoration: BoxDecoration(
-                                color: active ? RideFlowColors.royalBlue : Colors.white.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(50),
-                                border: Border.all(color: active ? RideFlowColors.skyAccent : Colors.white24),
-                              ),
-                              child: Text(
-                                '${p.publisherId} • ${p.companyName.split(' ').first}',
-                                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700),
+                          return Semantics(
+                            label: 'Select publisher ${p.publisherId}, ${p.companyName}',
+                            button: true,
+                            selected: active,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => ctrl.selectActivePublisher(p.publisherId),
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+                                child: Center(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: active ? RideFlowColors.royalBlue : Colors.white.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(50),
+                                      border: Border.all(color: active ? RideFlowColors.skyAccent : Colors.white24),
+                                    ),
+                                    child: Text(
+                                      '${p.publisherId} • ${p.companyName.split(' ').first}',
+                                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           );
@@ -498,7 +530,7 @@ class DriverDashboardScreen extends ConsumerWidget {
                 ),
               ),
               Padding(
-                padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 114, 20, 0),
+                padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 124, 20, 0),
                 child: RideFlowCard(
                   padding: const EdgeInsets.all(18),
                   child: Column(
@@ -633,11 +665,11 @@ class DriverDashboardScreen extends ConsumerWidget {
                     backgroundColor: RideFlowColors.royalBlue,
                     foregroundColor: Colors.white,
                     elevation: 0,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    minimumSize: const Size(48, 48),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(50)),
                   ),
-                  icon: const Icon(Icons.person_add_alt_1, size: 14),
+                  icon: const Icon(Icons.person_add_alt_1, size: 15),
                   label: const Text('Add Driver', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                 ),
               ],
@@ -1197,13 +1229,20 @@ class _EditRideDetailsScreenState extends ConsumerState<EditRideDetailsScreen> {
                 text: 'Save',
                 style: RideFlowButtonStyle.deepNavy,
                 onPressed: () {
-                  ctrl.updateRide(ride.copyWith(
-                    departureDate: _dateCtrl.text,
-                    departureTime: _timeCtrl.text,
-                    pricePerSeat: double.tryParse(_priceCtrl.text) ?? ride.pricePerSeat,
-                    bookingMode: _instant ? BookingMode.instant : BookingMode.manual,
-                  ));
-                  context.pop();
+                  try {
+                    ctrl.updateRide(ride.copyWith(
+                      departureDate: _dateCtrl.text.trim(),
+                      departureTime: _timeCtrl.text.trim(),
+                      pricePerSeat: double.tryParse(_priceCtrl.text) ?? ride.pricePerSeat,
+                      bookingMode: _instant ? BookingMode.instant : BookingMode.manual,
+                    ));
+                    context.pop();
+                  } catch (e) {
+                    final msg = e.toString().replaceFirst('Bad state: ', '');
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(msg), backgroundColor: RideFlowColors.dangerRed),
+                    );
+                  }
                 },
               ),
             ),

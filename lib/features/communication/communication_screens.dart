@@ -32,7 +32,8 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
       appBar: const RideFlowAppBar(title: 'Chat'),
       bottomNavigationBar: RideFlowBottomBar(
         selectedTab: RideFlowTab.chat,
-        onSelectTab: (tab) => handleBottomTabNav(context, tab),
+        showPublishFab: ctrl.activeRole == UserRole.publisher,
+        onSelectTab: (tab) => handleBottomTabNav(context, tab, activeRole: ctrl.activeRole),
       ),
       body: Column(
         children: [

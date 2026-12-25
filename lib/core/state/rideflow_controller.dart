@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../utils/validators.dart';
 import '../models/rideflow_models.dart';
+import '../services/device_biometric_auth_service.dart';
 import '../services/fare_calculator.dart';
 import '../services/kyc_document_ocr_service.dart';
 import '../services/location_service.dart';
@@ -19,6 +20,7 @@ class RideFlowController extends ChangeNotifier {
   final RfdbBackendService rfdb;
   final LocationService locationService = LocationService();
   final KycDocumentOcrService kycOcrService;
+  final DeviceBiometricAuthService biometricAuthService;
   final Set<String> _paymentsInFlight = {};
 
   bool hasCompletedOnboarding = false;
@@ -30,6 +32,8 @@ class RideFlowController extends ChangeNotifier {
   String otpSenderEmail = RfdbBackendService.officialSenderEmail;
   bool emailOtpSent = false;
   String? lastOtpError;
+  bool quickLoginEnabled = true;
+  UserProfile? quickLoginUser;
 
   final Completer<void> _sessionCompleter = Completer<void>();
   Future<void> get sessionLoaded => _sessionCompleter.future;
@@ -84,9 +88,11 @@ class RideFlowController extends ChangeNotifier {
   RideFlowController({
     RfdbBackendService? rfdbService,
     KycDocumentOcrService? kycOcrService,
+    DeviceBiometricAuthService? biometricAuthService,
     bool autoLoadSession = true,
   })  : rfdb = rfdbService ?? RfdbBackendService(),
-        kycOcrService = kycOcrService ?? const KycDocumentOcrService() {
+        kycOcrService = kycOcrService ?? const KycDocumentOcrService(),
+        biometricAuthService = biometricAuthService ?? const DeviceBiometricAuthService() {
     _initEmptyState();
     if (autoLoadSession) {
       hydrateFromStorage();
@@ -161,21 +167,32 @@ class RideFlowController extends ChangeNotifier {
   }
 
   /// Hydrates the full saved session & workspace snapshot from SharedPreferences (idempotent).
-  Future<void> hydrateFromStorage() async {
+  ///
+  /// When [requireLoginOnColdStart] is `true` (used in `main()` when the app is closed and relaunched),
+  /// all saved workspace data and the linked `quickLoginUser` (for Fingerprint / Device PIN login)
+  /// are preserved, while `isAuthenticated` is reset to `false` so the app always prompts for login.
+  Future<void> hydrateFromStorage({bool requireLoginOnColdStart = false}) async {
     if (_hasHydrated) return _sessionCompleter.future;
     _isHydrating = true;
     try {
       final restored = await SessionStateStore.load();
       if (restored != null) {
         hasCompletedOnboarding = restored.hasCompletedOnboarding;
-        isAuthenticated = restored.isAuthenticated;
+        isAuthenticated = requireLoginOnColdStart ? false : restored.isAuthenticated;
         activeRole = restored.activeRole;
-        lastRoute = restored.lastRoute;
+        lastRoute = requireLoginOnColdStart ? '' : restored.lastRoute;
         phoneForOtp = restored.phoneForOtp;
         emailForOtp = restored.emailForOtp;
         otpSenderEmail = restored.otpSenderEmail;
         emailOtpSent = restored.emailOtpSent;
-        currentUser = restored.currentUser;
+        quickLoginEnabled = restored.quickLoginEnabled;
+        quickLoginUser = restored.quickLoginUser ??
+            ((restored.currentUser.email.isNotEmpty || restored.currentUser.phone.isNotEmpty)
+                ? restored.currentUser
+                : null);
+        currentUser = requireLoginOnColdStart
+            ? const UserProfile(id: '', firstName: '', lastName: '', email: '', phone: '', city: '')
+            : restored.currentUser;
         activePublisherId = restored.activePublisherId;
         publishers = List<PublisherAccount>.from(restored.publishers);
         activeDriverId = restored.activeDriverId;
@@ -278,6 +295,8 @@ class RideFlowController extends ChangeNotifier {
         emailForOtp: emailForOtp,
         otpSenderEmail: otpSenderEmail,
         emailOtpSent: emailOtpSent,
+        quickLoginEnabled: quickLoginEnabled,
+        quickLoginUser: quickLoginUser,
         currentUser: currentUser,
         activePublisherId: activePublisherId,
         publishers: publishers,
@@ -430,18 +449,45 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> signInWithEmail(String email, String password, {UserRole? role}) async {
-    final authRes = await rfdb.signInWithEmail(email, password);
+  bool get canUseDevicePinOrBiometricLogin =>
+      quickLoginEnabled && quickLoginUser != null && (quickLoginUser!.email.isNotEmpty || quickLoginUser!.phone.isNotEmpty);
+
+  Future<void> setQuickLoginEnabled(bool enabled) async {
+    quickLoginEnabled = enabled;
+    await _saveSession();
+    notifyListeners();
+  }
+
+  /// Signs in using EITHER Email ID OR 10-digit Indian Mobile Number + Password.
+  /// Default admin (`reneu.ev@gmail.com`) and added Admin accounts automatically route to `/admin`.
+  Future<void> signInWithIdentifier(String identifier, String password, {UserRole? role}) async {
+    final isEmail = Validators.isEmailIdentifier(identifier);
+    final normalizedEmail = isEmail ? Validators.normalizeEmail(identifier) : '';
+    final canonicalPhone = isEmail ? '' : (Validators.normalizeIndianMobile(identifier) ?? identifier.trim());
+
+    final authRes = await rfdb.signInWithIdentifier(identifier, password);
     if (!authRes.ok) {
-      throw StateError(authRes.error ?? 'Invalid email or password.');
+      throw StateError(authRes.error ?? 'Invalid email/mobile or password.');
     }
-    if (role != null) {
+
+    final resolvedEmail = (authRes.email != null && authRes.email!.isNotEmpty)
+        ? Validators.normalizeEmail(authRes.email!)
+        : (normalizedEmail.isNotEmpty ? normalizedEmail : currentUser.email);
+    final resolvedPhone = (authRes.phone != null && authRes.phone!.isNotEmpty)
+        ? authRes.phone!
+        : (canonicalPhone.isNotEmpty ? canonicalPhone : currentUser.phone);
+
+    // Default admin (reneu.ev@gmail.com) and any stored Admin account ALWAYS land in Admin role by default!
+    final isAdminAccount = resolvedEmail == RfdbBackendService.defaultAdminEmail || authRes.role == UserRole.admin;
+    if (isAdminAccount) {
+      activeRole = UserRole.admin;
+    } else if (role != null) {
       activeRole = role;
     } else if (authRes.role != null) {
       activeRole = authRes.role!;
     }
-    final cleanEmail = email.trim();
-    final derivedName = cleanEmail.contains('@') ? cleanEmail.split('@').first : 'Member';
+
+    final derivedName = resolvedEmail.contains('@') ? resolvedEmail.split('@').first : 'Member';
     final resolvedId = authRes.userId ?? (currentUser.id.isNotEmpty ? currentUser.id : _nextId('user'));
     final existingParts = (authRes.fullName ?? '').trim().split(' ').where((p) => p.isNotEmpty).toList();
     currentUser = currentUser.copyWith(
@@ -451,8 +497,8 @@ class RideFlowController extends ChangeNotifier {
           : (currentUser.firstName.isNotEmpty ? currentUser.firstName : derivedName),
       lastName: existingParts.length > 1 ? existingParts.skip(1).join(' ') : currentUser.lastName,
       role: activeRole,
-      email: cleanEmail.isNotEmpty ? cleanEmail : currentUser.email,
-      phone: (authRes.phone ?? '').isNotEmpty ? authRes.phone : currentUser.phone,
+      email: resolvedEmail,
+      phone: resolvedPhone,
       city: (authRes.city ?? '').isNotEmpty ? authRes.city : currentUser.city,
       verification: currentUser.verification.copyWith(
         emailVerified: authRes.emailVerified,
@@ -461,6 +507,7 @@ class RideFlowController extends ChangeNotifier {
     );
     emailForOtp = currentUser.email;
     phoneForOtp = currentUser.phone;
+    quickLoginUser = currentUser;
     _registerManagedAccount(ManagedAccount(
       accountId: currentUser.id,
       name: currentUser.fullName.isNotEmpty ? currentUser.fullName : derivedName,
@@ -469,9 +516,170 @@ class RideFlowController extends ChangeNotifier {
     ));
     isAuthenticated = true;
     hasCompletedOnboarding = true;
+    lastRoute = routeForRole(activeRole);
     await _saveSession();
     _trackBgSync(rfdb.syncUserProfile(currentUser));
     notifyListeners();
+  }
+
+  /// Backward-compatible wrapper calling [signInWithIdentifier].
+  Future<void> signInWithEmail(String email, String password, {UserRole? role}) =>
+      signInWithIdentifier(email, password, role: role);
+
+  /// Authenticates using Android/iOS Fingerprint, Face, or Device PIN / Pattern / Passcode
+  /// and restores the linked user's verified session from `rideflow.rfdb`.
+  Future<void> signInWithDeviceBiometrics({UserRole? role}) async {
+    final linked = quickLoginUser;
+    if (!quickLoginEnabled || linked == null || (linked.email.isEmpty && linked.phone.isEmpty)) {
+      throw StateError(
+        'Sign in once with your Email/Mobile and Password to enable Fingerprint / Device PIN login on this device.',
+      );
+    }
+
+    final displayId = linked.email.isNotEmpty ? linked.email : linked.phone;
+    final auth = await biometricAuthService.authenticate(
+      reason: 'Use Fingerprint or Device PIN to sign in as $displayId',
+    );
+    if (!auth.authenticated) {
+      throw StateError(auth.error ?? 'Fingerprint / Device PIN verification failed.');
+    }
+
+    final verifyRes = await rfdb.lookupAccountForQuickLogin(
+      email: linked.email,
+      phone: linked.phone,
+    );
+    if (!verifyRes.ok) {
+      throw StateError(verifyRes.error ?? 'Could not verify account for quick login.');
+    }
+
+    final resolvedEmail = (verifyRes.email ?? linked.email).trim().toLowerCase();
+    final resolvedPhone = (verifyRes.phone ?? linked.phone).trim();
+    final isAdminAccount = resolvedEmail == RfdbBackendService.defaultAdminEmail ||
+        verifyRes.role == UserRole.admin ||
+        linked.role == UserRole.admin;
+
+    if (isAdminAccount) {
+      activeRole = UserRole.admin;
+    } else if (role != null) {
+      activeRole = role;
+    } else if (verifyRes.role != null) {
+      activeRole = verifyRes.role!;
+    } else {
+      activeRole = linked.role;
+    }
+
+    final nameParts = (verifyRes.fullName ?? linked.fullName).trim().split(' ').where((p) => p.isNotEmpty).toList();
+    currentUser = linked.copyWith(
+      id: (verifyRes.userId != null && verifyRes.userId!.isNotEmpty) ? verifyRes.userId : linked.id,
+      firstName: nameParts.isNotEmpty ? nameParts.first : linked.firstName,
+      lastName: nameParts.length > 1 ? nameParts.skip(1).join(' ') : linked.lastName,
+      email: resolvedEmail,
+      phone: resolvedPhone,
+      city: (verifyRes.city ?? '').isNotEmpty ? verifyRes.city : linked.city,
+      role: activeRole,
+      verification: linked.verification.copyWith(
+        emailVerified: verifyRes.emailVerified || linked.verification.emailVerified,
+        phoneVerified: verifyRes.phoneVerified || linked.verification.phoneVerified,
+      ),
+    );
+    quickLoginUser = currentUser;
+    emailForOtp = currentUser.email;
+    phoneForOtp = currentUser.phone;
+    isAuthenticated = true;
+    hasCompletedOnboarding = true;
+    lastRoute = routeForRole(activeRole);
+    await _saveSession();
+    notifyListeners();
+  }
+
+  bool get isCurrentUserAdmin =>
+      activeRole == UserRole.admin ||
+      currentUser.role == UserRole.admin ||
+      Validators.normalizeEmail(currentUser.email) == RfdbBackendService.defaultAdminEmail;
+
+  /// Admin-only action: creates another Admin account directly inside `rideflow.rfdb`
+  /// with salted PBKDF2-SHA256 password hash, duplicate email/phone protection, and audit logging.
+  Future<ManagedAccount> adminAddAdmin({
+    required String fullName,
+    required String email,
+    required String phone,
+    required String password,
+    String city = 'India',
+  }) async {
+    if (!isCurrentUserAdmin) {
+      throw StateError('Only an authorized Admin can add another Admin account.');
+    }
+    final cleanName = fullName.trim();
+    final normalizedEmail = Validators.normalizeEmail(email);
+    final canonicalPhone = Validators.normalizeIndianMobile(phone) ?? phone.trim();
+    final newAdminId = _nextId('admin');
+
+    final regRes = await rfdb.registerWithEmail(
+      userId: newAdminId,
+      fullName: cleanName,
+      email: normalizedEmail,
+      phone: canonicalPhone,
+      city: city.trim().isEmpty ? 'India' : city.trim(),
+      password: password,
+      role: UserRole.admin,
+    );
+    if (!regRes.ok) {
+      lastSyncError = regRes.error;
+      notifyListeners();
+      throw StateError(regRes.error ?? 'Could not create Admin account in rideflow.rfdb.');
+    }
+
+    final created = ManagedAccount(
+      accountId: regRes.userId ?? newAdminId,
+      name: cleanName,
+      email: normalizedEmail,
+      role: UserRole.admin,
+    );
+    _registerManagedAccount(created);
+    _appendAudit(
+      'ADD_ADMIN',
+      created.accountId,
+      'Added new Admin account ($cleanName • $normalizedEmail) by ${currentUser.email.isNotEmpty ? currentUser.email : RfdbBackendService.defaultAdminEmail}.',
+    );
+    notifications = [
+      AppNotification(
+        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        title: 'New Admin Account Added',
+        body: '$cleanName ($normalizedEmail) now has Admin access.',
+        timestamp: 'Just now',
+        category: NotificationCategory.systemNotice,
+      ),
+      ...notifications,
+    ];
+    await _saveSession();
+    notifyListeners();
+    return created;
+  }
+
+  /// Changes the currently signed-in user's / Admin's password inside `rideflow.rfdb`.
+  Future<RfdbPasswordChangeResult> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final targetEmail = Validators.normalizeEmail(currentUser.email);
+    if (targetEmail.isEmpty) {
+      return const RfdbPasswordChangeResult(ok: false, error: 'Please sign in first before changing your password.');
+    }
+    final res = await rfdb.changePassword(
+      email: targetEmail,
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
+    if (res.ok && isCurrentUserAdmin) {
+      _appendAudit(
+        'CHANGE_PASSWORD',
+        currentUser.id.isNotEmpty ? currentUser.id : targetEmail,
+        'Admin ($targetEmail) updated account password securely.',
+      );
+      await _saveSession();
+      notifyListeners();
+    }
+    return res;
   }
 
   Future<void> signInWithGoogle({UserRole? role}) async {
@@ -605,6 +813,7 @@ class RideFlowController extends ChangeNotifier {
     }
     phoneForOtp = currentUser.phone;
     emailForOtp = currentUser.email;
+    quickLoginUser = currentUser;
     emailOtpSent = false;
     lastOtpError = null;
     isAuthenticated = true;
@@ -719,6 +928,7 @@ class RideFlowController extends ChangeNotifier {
     await rfdb.deleteAccount(currentUser.id);
     isAuthenticated = false;
     hasCompletedOnboarding = false;
+    quickLoginUser = null;
     lastRoute = '/onboarding';
     await SessionStateStore.clearAll();
     _initEmptyState();
@@ -727,20 +937,43 @@ class RideFlowController extends ChangeNotifier {
 
   // --- Driver Role Actions (Section 3.2) ---
 
-  DriverRecord? get activeDriver =>
-      drivers.where((d) => d.driverId == activeDriverId).firstOrNull ?? drivers.firstOrNull;
+  /// SRC-009: When `activeDriverId` is explicitly set to an unknown ID, returns `null`
+  /// instead of silently falling back to an unrelated first driver.
+  DriverRecord? get activeDriver {
+    if (activeDriverId.trim().isEmpty) return drivers.firstOrNull;
+    return drivers.where((d) => d.driverId == activeDriverId).firstOrNull;
+  }
 
   void selectActiveDriver(String driverId) {
     activeDriverId = driverId;
     notifyListeners();
   }
 
+  bool _hasSameDriverIdentity(DriverRecord a, DriverRecord b) {
+    final dlA = Validators.normalizeDrivingLicense(a.licenseNumber);
+    final dlB = Validators.normalizeDrivingLicense(b.licenseNumber);
+    if (dlA.isNotEmpty && dlA == dlB) return true;
+    final aadA = Validators.normalizeAadhaar(a.aadhaarNumber);
+    final aadB = Validators.normalizeAadhaar(b.aadhaarNumber);
+    if (aadA.length == 12 && aadA == aadB) return true;
+    final phA = Validators.normalizePhoneForComparison(a.phone);
+    final phB = Validators.normalizePhoneForComparison(b.phone);
+    if (phA.isNotEmpty && phA == phB) return true;
+    return false;
+  }
+
   void toggleDriverShift(String driverId, bool online) {
     DriverRecord? updated;
     drivers = drivers.map((d) {
       if (d.driverId == driverId) {
+        // SRC-008: Block simultaneous online shifts for the same driver identity under another partner
+        final hasActiveTwin = online &&
+            drivers.any((other) => other.driverId != d.driverId && other.isShiftActive && _hasSameDriverIdentity(d, other));
         // Admin approval is mandatory before any driver can go online.
-        final allowedOnline = online && d.approvalStatus == DriverApprovalStatus.approved && !d.isExpired;
+        final allowedOnline = online &&
+            !hasActiveTwin &&
+            d.approvalStatus == DriverApprovalStatus.approved &&
+            !d.isExpired;
         updated = d.copyWith(isShiftActive: allowedOnline);
         return updated!;
       }
@@ -809,6 +1042,11 @@ class RideFlowController extends ChangeNotifier {
     final normDl = Validators.normalizeDrivingLicense(licenseNumber);
     if (normDl.isNotEmpty && drivers.any((d) => Validators.normalizeDrivingLicense(d.licenseNumber) == normDl)) {
       return const DuplicateDriverLicenseException().message;
+    }
+    final normAadhaar = Validators.normalizeAadhaar(aadhaarNumber);
+    if (normAadhaar.length == 12 &&
+        drivers.any((d) => Validators.normalizeAadhaar(d.aadhaarNumber) == normAadhaar)) {
+      return 'A driver with this Aadhaar number is already registered.';
     }
     if (drivers.any((d) => Validators.normalizePhoneForComparison(d.phone) == canonicalPhone)) {
       return 'A driver with this mobile number is already registered.';
@@ -941,18 +1179,116 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void acceptRideAssignment(String rideId) {
+  /// SRC-021: Keeps embedded `booking.ride` and `activeBooking.ride` strictly synchronized
+  /// whenever a ride's driver, status, or schedule changes.
+  void _syncRideIntoBookings(Ride updatedRide) {
+    bookings = bookings
+        .map((b) => b.rideId == updatedRide.id ? b.copyWith(ride: updatedRide) : b)
+        .toList();
+    if (activeBooking?.rideId == updatedRide.id) {
+      activeBooking = activeBooking?.copyWith(ride: updatedRide);
+    }
+  }
+
+  /// SRC-007: Live eligibility recheck against current `drivers` list (not stale embedded data).
+  bool _isDriverCurrentlyEligible(String driverId, {String? publisherId}) {
+    if (driverId.trim().isEmpty) return false;
+    final drv = drivers.where((d) => d.driverId == driverId).firstOrNull;
+    if (drv == null) return false;
+    if (drv.approvalStatus != DriverApprovalStatus.approved || drv.isExpired) return false;
+    if (publisherId != null && publisherId.isNotEmpty && drv.assignedPublisherId != publisherId) {
+      return false;
+    }
+    return true;
+  }
+
+  /// SRC-007: Live eligibility recheck against current `vehicles` list (not stale embedded data).
+  bool _isVehicleCurrentlyEligible(String vehicleId) {
+    if (vehicleId.trim().isEmpty) return false;
+    final veh = vehicles.where((v) => v.id == vehicleId).firstOrNull;
+    if (veh == null) return false;
+    return veh.approvalStatus == VehicleApprovalStatus.approved;
+  }
+
+  /// SRC-006: Checks if a vehicle or driver already has an active overlapping operational ride.
+  /// Cancelled and completed rides never block new schedules.
+  String? _findScheduleConflict({
+    required String departureDate,
+    required String departureTime,
+    required String vehicleId,
+    required String driverId,
+    String? excludeRideId,
+    int conflictWindowMinutes = 180,
+  }) {
+    final targetMins = FareCalculator.parseTimeMinutes(departureTime);
+    for (final existing in rides) {
+      if (excludeRideId != null && existing.id == excludeRideId) continue;
+      if (existing.status == RideStatus.cancelled || existing.status == RideStatus.completed) continue;
+
+      final sameVehicle = vehicleId.isNotEmpty && existing.vehicle.id == vehicleId;
+      final sameDriver = driverId.isNotEmpty && existing.assignedDriverId == driverId;
+      if (!sameVehicle && !sameDriver) continue;
+
+      if (!FareCalculator.datesMatch(existing.departureDate, departureDate)) continue;
+
+      final existingMins = FareCalculator.parseTimeMinutes(existing.departureTime);
+      final overlaps = (targetMins != null && existingMins != null)
+          ? (targetMins - existingMins).abs() < conflictWindowMinutes
+          : existing.departureTime.trim().toLowerCase() == departureTime.trim().toLowerCase();
+
+      if (overlaps) {
+        if (sameDriver && sameVehicle) {
+          return 'Scheduling conflict: driver and vehicle already have an active ride (${existing.id}) on ${existing.departureDate} at ${existing.departureTime}.';
+        }
+        if (sameDriver) {
+          return 'Scheduling conflict: driver already has an active ride (${existing.id}) on ${existing.departureDate} at ${existing.departureTime}.';
+        }
+        return 'Scheduling conflict: vehicle ${existing.vehicle.licensePlate} already has an active ride (${existing.id}) on ${existing.departureDate} at ${existing.departureTime}.';
+      }
+    }
+    return null;
+  }
+
+  bool acceptRideAssignment(String rideId) {
+    final target = findRideById(rideId);
+    if (target == null) return false;
+    // SRC-010: Terminal or already-ongoing rides cannot be re-accepted/restarted
+    if (target.status == RideStatus.cancelled ||
+        target.status == RideStatus.completed ||
+        target.status == RideStatus.ongoing) {
+      return false;
+    }
+    // SRC-007: Recheck live vehicle & driver eligibility
+    if (!_isVehicleCurrentlyEligible(target.vehicle.id)) return false;
+    if (target.assignedDriverId.isNotEmpty &&
+        !_isDriverCurrentlyEligible(target.assignedDriverId, publisherId: target.publisherId)) {
+      return false;
+    }
+    // SRC-006: Prevent overlapping operational commitment
+    final conflict = _findScheduleConflict(
+      departureDate: target.departureDate,
+      departureTime: target.departureTime,
+      vehicleId: target.vehicle.id,
+      driverId: target.assignedDriverId,
+      excludeRideId: target.id,
+    );
+    if (conflict != null) return false;
+
+    Ride? updatedRide;
     rides = rides.map((r) {
       if (r.id == rideId) {
-        final updated = r.copyWith(status: RideStatus.published, clearRejection: true, driverPhase: DriverTripPhase.assigned);
-        _trackBgSync(rfdb.syncPublishedRide(updated));
-        return updated;
+        updatedRide = r.copyWith(status: RideStatus.published, clearRejection: true, driverPhase: DriverTripPhase.assigned);
+        _trackBgSync(rfdb.syncPublishedRide(updatedRide!));
+        return updatedRide!;
       }
       return r;
     }).toList();
+    if (updatedRide != null) {
+      _syncRideIntoBookings(updatedRide!);
+    }
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'Driver Accepted Assignment',
         body: 'Ride $rideId is now PUBLISHED and open for passenger bookings.',
         timestamp: 'Just now',
@@ -961,14 +1297,17 @@ class RideFlowController extends ChangeNotifier {
       ...notifications,
     ];
     notifyListeners();
+    return true;
   }
 
   void rejectRideAssignment(String rideId, String reason) {
+    Ride? updatedRide;
     rides = rides.map((r) {
       if (r.id == rideId) {
+        if (r.status == RideStatus.cancelled || r.status == RideStatus.completed) return r;
         final pubPhone = findPublisherById(r.publisherId)?.phone ?? '';
         final pubCity = findPublisherById(r.publisherId)?.city ?? r.origin.city;
-        final updated = r.copyWith(
+        updatedRide = r.copyWith(
           assignedDriverId: '',
           driver: UserProfile(
             id: '',
@@ -979,17 +1318,20 @@ class RideFlowController extends ChangeNotifier {
             city: pubCity,
             role: UserRole.driver,
           ),
-          status: r.status == RideStatus.cancelled ? RideStatus.cancelled : RideStatus.published,
+          status: RideStatus.published,
           driverRejectionReason: reason,
         );
-        _trackBgSync(rfdb.syncPublishedRide(updated));
-        return updated;
+        _trackBgSync(rfdb.syncPublishedRide(updatedRide!));
+        return updatedRide!;
       }
       return r;
     }).toList();
+    if (updatedRide != null) {
+      _syncRideIntoBookings(updatedRide!);
+    }
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'Driver Rejected Assignment',
         body: 'Ride $rideId rejected ($reason). Ride stays open for bookings while Publisher assigns a backup driver.',
         timestamp: 'Just now',
@@ -1000,7 +1342,36 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void advanceDriverTripPhase(String rideId, DriverTripPhase phase) {
+  bool advanceDriverTripPhase(String rideId, DriverTripPhase phase) {
+    final target = findRideById(rideId);
+    if (target == null) return false;
+    // SRC-010: Terminal rides can never restart, and trip phases can only move strictly forward!
+    if (target.status == RideStatus.cancelled || target.status == RideStatus.completed) {
+      return false;
+    }
+    if (phase.index <= target.driverPhase.index) {
+      return false;
+    }
+    // SRC-007: Starting or arriving on a trip rechecks live vehicle & driver eligibility
+    if (phase == DriverTripPhase.arrivedAtPickup || phase == DriverTripPhase.tripStarted) {
+      if (!_isVehicleCurrentlyEligible(target.vehicle.id)) return false;
+      if (target.assignedDriverId.isNotEmpty &&
+          !_isDriverCurrentlyEligible(target.assignedDriverId, publisherId: target.publisherId)) {
+        return false;
+      }
+    }
+    // SRC-006: Prevent starting a second simultaneous ongoing trip for the same driver or vehicle!
+    if (phase == DriverTripPhase.tripStarted) {
+      final hasOngoingConflict = rides.any((other) {
+        if (other.id == target.id || other.status != RideStatus.ongoing) return false;
+        final sameVeh = target.vehicle.id.isNotEmpty && other.vehicle.id == target.vehicle.id;
+        final sameDrv = target.assignedDriverId.isNotEmpty && other.assignedDriverId == target.assignedDriverId;
+        return sameVeh || sameDrv;
+      });
+      if (hasOngoingConflict) return false;
+    }
+
+    Ride? updatedRide;
     rides = rides.map((r) {
       if (r.id == rideId) {
         final newStatus = switch (phase) {
@@ -1008,18 +1379,25 @@ class RideFlowController extends ChangeNotifier {
           DriverTripPhase.tripCompleted => RideStatus.completed,
           _ => r.status,
         };
-        final updated = r.copyWith(driverPhase: phase, status: newStatus);
-        _trackBgSync(rfdb.syncPublishedRide(updated));
-        return updated;
+        updatedRide = r.copyWith(driverPhase: phase, status: newStatus);
+        _trackBgSync(rfdb.syncPublishedRide(updatedRide!));
+        return updatedRide!;
       }
       return r;
     }).toList();
 
+    if (updatedRide != null) {
+      _syncRideIntoBookings(updatedRide!);
+    }
+
     if (phase == DriverTripPhase.tripCompleted) {
       bookings = bookings.map((b) => b.rideId == rideId && b.status == BookingStatus.checkedIn ? b.copyWith(status: BookingStatus.completed) : b).toList();
-      final ride = findRideById(rideId);
+      if (activeBooking?.rideId == rideId && activeBooking?.status == BookingStatus.checkedIn) {
+        activeBooking = activeBooking?.copyWith(status: BookingStatus.completed);
+      }
+      final ride = updatedRide ?? findRideById(rideId);
       if (ride != null) {
-        final gross = ride.pricePerSeat * (ride.totalSeats - ride.availableSeats).clamp(1, 4);
+        final gross = ride.pricePerSeat * (ride.totalSeats - ride.availableSeats).clamp(1, 7);
         final comm = gross * (platformConfig.platformCommissionPercent / 100.0);
         final net = gross - comm;
         driverEarnings = driverEarnings.copyWith(
@@ -1040,6 +1418,7 @@ class RideFlowController extends ChangeNotifier {
       }
     }
     notifyListeners();
+    return true;
   }
 
   bool verifyPassengerBoardingOtp(String bookingId, String enteredOtp) {
@@ -1061,7 +1440,7 @@ class RideFlowController extends ChangeNotifier {
     final ride = findRideById(rideId);
     final drv = activeDriver;
     final report = SafetyReport(
-      id: 'brk_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      id: _nextId('brk'),
       rideId: rideId,
       reportedByUserId: drv?.driverId ?? currentUser.id,
       targetRole: UserRole.publisher,
@@ -1078,7 +1457,7 @@ class RideFlowController extends ChangeNotifier {
     _trackBgSync(rfdb.syncSafetyReport(report));
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'Breakdown Alert Broadcasted',
         body: 'Publisher & Admin notified for $rideId.',
         timestamp: 'Just now',
@@ -1165,33 +1544,59 @@ class RideFlowController extends ChangeNotifier {
   bool reassignDriverToRide(String rideId, String newDriverId) {
     final targetRide = rides.where((r) => r.id == rideId).firstOrNull;
     final drv = drivers.where((d) => d.driverId == newDriverId).firstOrNull;
-    // Strict enforcement: driver MUST be Admin-approved AND belong to the exact Publisher who added/signed them up!
+    // SRC-007 & SRC-010: Strict live eligibility (approved, NOT expired, belongs to ride's Publisher, non-terminal ride)
     if (targetRide == null ||
         drv == null ||
+        targetRide.status == RideStatus.cancelled ||
+        targetRide.status == RideStatus.completed ||
         drv.assignedPublisherId != targetRide.publisherId ||
-        drv.approvalStatus != DriverApprovalStatus.approved) {
+        drv.approvalStatus != DriverApprovalStatus.approved ||
+        drv.isExpired ||
+        !_isVehicleCurrentlyEligible(targetRide.vehicle.id)) {
       return false;
     }
+    // SRC-006: Prevent scheduling conflict for the reassigned driver
+    final conflict = _findScheduleConflict(
+      departureDate: targetRide.departureDate,
+      departureTime: targetRide.departureTime,
+      vehicleId: '',
+      driverId: drv.driverId,
+      excludeRideId: targetRide.id,
+    );
+    if (conflict != null) {
+      return false;
+    }
+    Ride? updatedRide;
     rides = rides.map((r) {
       if (r.id == rideId) {
-        final updated = r.copyWith(
+        updatedRide = r.copyWith(
           assignedDriverId: drv.driverId,
           driver: r.driver.copyWith(
             id: drv.driverId,
             firstName: drv.fullName.split(' ').first,
             lastName: drv.fullName.split(' ').skip(1).join(' '),
             phone: drv.phone,
+            verification: const VerificationState(
+              phoneVerified: true,
+              emailVerified: true,
+              governmentIdStatus: VerificationStatus.verified,
+              driverLicenseStatus: VerificationStatus.verified,
+              selfieStatus: VerificationStatus.verified,
+            ),
           ),
           status: (r.status == RideStatus.draft || r.status == RideStatus.awaitingDriver)
               ? RideStatus.published
               : r.status,
           clearRejection: true,
         );
-        _trackBgSync(rfdb.syncPublishedRide(updated));
-        return updated;
+        _trackBgSync(rfdb.syncPublishedRide(updatedRide!));
+        return updatedRide!;
       }
       return r;
     }).toList();
+    if (updatedRide != null) {
+      _syncRideIntoBookings(updatedRide!);
+    }
     notifyListeners();
     return true;
   }
@@ -1257,9 +1662,14 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setDefaultVehicle(String vehicleId) {
+  /// SRC-027: Preserves existing valid default vehicle when an unknown vehicleId is passed.
+  bool setDefaultVehicle(String vehicleId) {
+    if (!vehicles.any((v) => v.id == vehicleId)) {
+      return false;
+    }
     vehicles = vehicles.map((v) => v.copyWith(isDefault: v.id == vehicleId)).toList();
     notifyListeners();
+    return true;
   }
 
   void updatePublishDraft(PublishRideDraft Function(PublishRideDraft) update) {
@@ -1268,15 +1678,45 @@ class RideFlowController extends ChangeNotifier {
   }
 
   Future<Ride> publishRide() async {
+    if (activeRole == UserRole.passenger) {
+      throw StateError('Passengers cannot publish rides. Switch to the Publisher role to publish a ride.');
+    }
     final pub = activePublisher;
     if (pub == null) {
       throw StateError('Create a Publisher Fleet Account first before publishing a ride.');
     }
-    final vehicle = approvedVehicles.where((v) => v.id == publishDraft.selectedVehicleId).firstOrNull ??
-        approvedVehicles.firstOrNull;
+
+    // SRC-009: If a specific vehicle ID was requested, NEVER fall back silently to another vehicle
+    final requestedVehicleId = publishDraft.selectedVehicleId.trim();
+    final Vehicle? vehicle = requestedVehicleId.isNotEmpty
+        ? approvedVehicles.where((v) => v.id == requestedVehicleId).firstOrNull
+        : approvedVehicles.firstOrNull;
     if (vehicle == null) {
-      throw StateError('No Admin-approved vehicle registered under Publisher ID $activePublisherId.');
+      throw StateError(
+        requestedVehicleId.isNotEmpty
+            ? 'Selected vehicle "$requestedVehicleId" is not an Admin-approved vehicle under Publisher ID $activePublisherId.'
+            : 'No Admin-approved vehicle registered under Publisher ID $activePublisherId.',
+      );
     }
+
+    // SRC-020: Strictly validate departure date & departure time before creating an operational ride
+    if (FareCalculator.parseRideDate(publishDraft.date) == null) {
+      throw const InputValidationException('Please enter a valid departure date (e.g., Dec 25, 2026).');
+    }
+    if (FareCalculator.parseTimeMinutes(publishDraft.departureTime) == null) {
+      throw const InputValidationException('Please enter a valid departure time (e.g., 07:30 AM).');
+    }
+
+    // SRC-014: Strictly reject <= 0 or > vehicle passenger capacity (no silent clamping!)
+    if (publishDraft.seatsAvailable < 1) {
+      throw const InputValidationException('Seats available must be at least 1.');
+    }
+    if (publishDraft.seatsAvailable > vehicle.totalPassengerSeats) {
+      throw InputValidationException(
+        'Cannot offer ${publishDraft.seatsAvailable} seats on ${vehicle.displayName} (max passenger capacity: ${vehicle.totalPassengerSeats}).',
+      );
+    }
+
     if (!publishDraft.pricePerSeat.isFinite || publishDraft.pricePerSeat <= 0) {
       throw const InputValidationException('Please enter a valid positive fare per seat in ₹.');
     }
@@ -1294,6 +1734,17 @@ class RideFlowController extends ChangeNotifier {
       }
     }
 
+    // SRC-006: Prevent overlapping schedule commitments for the same vehicle or driver
+    final conflict = _findScheduleConflict(
+      departureDate: publishDraft.date,
+      departureTime: publishDraft.departureTime,
+      vehicleId: vehicle.id,
+      driverId: drvRec?.driverId ?? '',
+    );
+    if (conflict != null) {
+      throw StateError(conflict);
+    }
+
     final routeEst = locationService.estimateRoute(publishDraft.origin, publishDraft.destination);
     final driverProfile = drvRec != null
         ? UserProfile(
@@ -1306,6 +1757,13 @@ class RideFlowController extends ChangeNotifier {
             role: UserRole.driver,
             rating: drvRec.rating,
             ridesPublished: drvRec.completedTrips,
+            verification: const VerificationState(
+              phoneVerified: true,
+              emailVerified: true,
+              governmentIdStatus: VerificationStatus.verified,
+              driverLicenseStatus: VerificationStatus.verified,
+              selfieStatus: VerificationStatus.verified,
+            ),
           )
         : UserProfile(
             id: '',
@@ -1317,7 +1775,7 @@ class RideFlowController extends ChangeNotifier {
             role: UserRole.driver,
           );
 
-    final seatCount = publishDraft.seatsAvailable.clamp(1, vehicle.totalPassengerSeats.clamp(1, 7));
+    final seatCount = publishDraft.seatsAvailable;
     final newRide = Ride(
       id: _nextId('ride'),
       publisherId: activePublisherId,
@@ -1337,8 +1795,8 @@ class RideFlowController extends ChangeNotifier {
               )
             ]
           : [],
-      departureDate: publishDraft.date,
-      departureTime: publishDraft.departureTime,
+      departureDate: publishDraft.date.trim(),
+      departureTime: publishDraft.departureTime.trim(),
       arrivalTime: '12:00 PM',
       durationText: routeEst.durationText,
       distanceKm: routeEst.distanceKm,
@@ -1364,16 +1822,48 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void updateRide(Ride updated) {
+    // SRC-020: Validate edited schedule
+    if (FareCalculator.parseRideDate(updated.departureDate) == null) {
+      throw const InputValidationException('Please enter a valid departure date.');
+    }
+    if (FareCalculator.parseTimeMinutes(updated.departureTime) == null) {
+      throw const InputValidationException('Please enter a valid departure time.');
+    }
+    // SRC-006: Prevent editing a ride into a schedule overlap with another active ride
+    if (updated.status != RideStatus.cancelled && updated.status != RideStatus.completed) {
+      final conflict = _findScheduleConflict(
+        departureDate: updated.departureDate,
+        departureTime: updated.departureTime,
+        vehicleId: updated.vehicle.id,
+        driverId: updated.assignedDriverId,
+        excludeRideId: updated.id,
+      );
+      if (conflict != null) {
+        throw StateError(conflict);
+      }
+    }
     rides = rides.map((r) => r.id == updated.id ? updated : r).toList();
-    rfdb.syncPublishedRide(updated);
+    _syncRideIntoBookings(updated);
+    _trackBgSync(rfdb.syncPublishedRide(updated));
     notifyListeners();
   }
 
   void cancelRide(String rideId, String reason) {
-    rides = rides.map((r) => r.id == rideId ? r.copyWith(status: RideStatus.cancelled) : r).toList();
+    Ride? cancelledRide;
+    rides = rides.map((r) {
+      if (r.id == rideId) {
+        cancelledRide = r.copyWith(status: RideStatus.cancelled);
+        _trackBgSync(rfdb.syncPublishedRide(cancelledRide!));
+        return cancelledRide!;
+      }
+      return r;
+    }).toList();
+    if (cancelledRide != null) {
+      _syncRideIntoBookings(cancelledRide!);
+    }
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'Ride Cancelled',
         body: 'Passengers notified ($reason) and automatic 100% ₹ refunds initiated.',
         timestamp: 'Just now',
@@ -1390,8 +1880,8 @@ class RideFlowController extends ChangeNotifier {
 
   void _appendAudit(String actionTaken, String targetId, String reasonNote) {
     final log = AdminAuditLog(
-      logId: 'log_${DateTime.now().millisecondsSinceEpoch % 100000}',
-      adminUserId: 'admin_root',
+      logId: _nextId('log'),
+      adminUserId: currentUser.email.isNotEmpty ? currentUser.email : 'admin_root',
       actionTaken: actionTaken,
       targetEntityId: targetId,
       reasonNote: reasonNote,
@@ -1559,6 +2049,9 @@ class RideFlowController extends ChangeNotifier {
 
   void adminApproveManualRefund(String bookingId) {
     bookings = bookings.map((b) => b.id == bookingId ? b.copyWith(status: BookingStatus.refunded) : b).toList();
+    if (activeBooking?.id == bookingId) {
+      activeBooking = activeBooking?.copyWith(status: BookingStatus.refunded);
+    }
     _appendAudit('MANUAL_REFUND_OVERRIDE', bookingId, 'Admin approved 100% INR refund override.');
     notifyListeners();
   }
@@ -1605,9 +2098,11 @@ class RideFlowController extends ChangeNotifier {
     pricePerSeat: 0,
     totalSeats: 0,
     availableSeats: 0,
+    status: RideStatus.cancelled,
   );
 
-  Ride getRideById(String rideId) => findRideById(rideId) ?? rides.firstOrNull ?? _emptyPlaceholderRide;
+  /// SRC-009: Never silently resolves an unknown rideId to an unrelated ride.
+  Ride getRideById(String rideId) => findRideById(rideId) ?? _emptyPlaceholderRide;
 
   Future<LocationPoint?> requestLocationPermissionAndFetch({bool applyAsOrigin = false}) async {
     if (isLocatingUser) return userCurrentLocation;
@@ -1768,8 +2263,9 @@ class RideFlowController extends ChangeNotifier {
     if (ride == null) {
       throw StateError('Ride "$rideId" not found.');
     }
-    if (ride.status == RideStatus.cancelled || ride.status == RideStatus.completed) {
-      throw StateError('This ride is no longer open for booking (${ride.status.code}).');
+    // SRC-019: Only open rides (`published` or `ongoing`) accept new bookings (blocks cancelled, completed, draft, awaiting_driver!)
+    if (ride.status != RideStatus.published && ride.status != RideStatus.ongoing) {
+      throw StateError('This ride is not open for booking (${ride.status.code}).');
     }
 
     // SRC-004: Strict seat existence, uniqueness & availability validation
@@ -1872,6 +2368,10 @@ class RideFlowController extends ChangeNotifier {
   void declineBooking(String bookingId) {
     final target = bookings.where((b) => b.id == bookingId).firstOrNull;
     bookings = bookings.map((b) => b.id == bookingId ? b.copyWith(status: BookingStatus.declined) : b).toList();
+    // SRC-013: Keep activeBooking status strictly synchronized with bookings list
+    if (activeBooking?.id == bookingId) {
+      activeBooking = activeBooking?.copyWith(status: BookingStatus.declined);
+    }
     if (target != null) {
       _releaseSeatsForBooking(target);
     }
@@ -1947,7 +2447,7 @@ class RideFlowController extends ChangeNotifier {
         return duplicateAfterDelay != null;
       }
 
-      final txnId = 'TXN-${DateTime.now().millisecondsSinceEpoch % 1000000}';
+      final txnId = _nextId('TXN').toUpperCase();
       final dateLabel = _todayLabel();
       if (simulatePaymentFailure) {
         lastPaymentResult = PaymentResult(
@@ -2003,7 +2503,7 @@ class RideFlowController extends ChangeNotifier {
       platformFee: bk.platformFee,
       hoursBeforeDeparture: hoursBeforeDeparture,
     );
-    final refundId = 'RFD-${DateTime.now().millisecondsSinceEpoch % 1000000}';
+    final refundId = _nextId('RFD').toUpperCase();
     final dateLabel = _todayLabel();
     bookings = bookings
         .map((b) => b.id == bk.id
@@ -2014,6 +2514,13 @@ class RideFlowController extends ChangeNotifier {
               )
             : b)
         .toList();
+    if (activeBooking?.id == bk.id) {
+      activeBooking = activeBooking?.copyWith(
+        status: BookingStatus.cancelledRefundRequested,
+        cancellationReason: reason.label,
+        cancelledHoursBeforeDeparture: hoursBeforeDeparture,
+      );
+    }
     _releaseSeatsForBooking(bk);
     final detail = RefundDetail(
       transactionId: refundId,
@@ -2076,7 +2583,7 @@ class RideFlowController extends ChangeNotifier {
     final parts = participantName.split(' ').where((p) => p.isNotEmpty).toList();
     final initials = parts.map((e) => e[0]).take(2).join().toUpperCase();
     final created = ChatThread(
-      id: 'th_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      id: _nextId('th'),
       participantId: participantId,
       participantName: '$participantName (Masked)',
       participantInitials: initials.isEmpty ? 'RF' : initials,
@@ -2089,10 +2596,12 @@ class RideFlowController extends ChangeNotifier {
     return created;
   }
 
-  void sendMessage(String threadId, String content) {
-    if (content.trim().isEmpty) return;
+  /// SRC-028: Rejects messages targeting a nonexistent chat thread without creating orphan content.
+  bool sendMessage(String threadId, String content) {
+    if (content.trim().isEmpty) return false;
+    if (!chatThreads.any((t) => t.id == threadId)) return false;
     final msg = ChatMessage(
-      id: 'm_${DateTime.now().millisecondsSinceEpoch % 100000}',
+      id: _nextId('m'),
       threadId: threadId,
       senderId: currentUser.id,
       content: content.trim(),
@@ -2108,6 +2617,7 @@ class RideFlowController extends ChangeNotifier {
         .toList();
     rfdb.syncChatMessage(threadId, msg);
     notifyListeners();
+    return true;
   }
 
   void markNotificationRead(String id) {
@@ -2120,9 +2630,10 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// SRC-015: Uses strictly monotonic `_nextId` so rapid creation never produces colliding alert IDs.
   void createRideAlert(String origin, String destination, double maxPrice) {
     final alert = RideAlert(
-      id: 'al_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      id: _nextId('al'),
       originCity: origin.trim().isEmpty ? 'Mumbai' : origin.trim(),
       destinationCity: destination.trim().isEmpty ? 'Pune' : destination.trim(),
       dateLabel: 'Flexible Dates',
@@ -2160,7 +2671,7 @@ class RideFlowController extends ChangeNotifier {
   void submitReview({required int rating, required List<String> tags, required String comment, String? privateNote}) {
     final targetId = activeBooking?.ride.assignedDriverId ?? activeDriver?.driverId ?? 'driver';
     final rev = Review(
-      id: 'rev_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      id: _nextId('rev'),
       targetUserId: targetId,
       reviewerName: currentUser.fullName.isEmpty ? 'Passenger' : currentUser.fullName,
       reviewerInitials: currentUser.initials,
@@ -2185,7 +2696,7 @@ class RideFlowController extends ChangeNotifier {
     emergencyContacts = [
       ...emergencyContacts,
       EmergencyContact(
-        id: 'ec_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('ec'),
         name: name.trim(),
         relationship: 'Trusted Contact',
         phone: phone.trim(),
@@ -2199,7 +2710,7 @@ class RideFlowController extends ChangeNotifier {
     final lat = ride?.origin.latitude ?? userCurrentLocation?.latitude ?? 20.5937;
     final lng = ride?.origin.longitude ?? userCurrentLocation?.longitude ?? 78.9629;
     final sosReport = SafetyReport(
-      id: 'sos_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      id: _nextId('sos'),
       rideId: ride?.id ?? '',
       reportedByUserId: currentUser.id,
       targetRole: UserRole.driver,
@@ -2216,7 +2727,7 @@ class RideFlowController extends ChangeNotifier {
     _trackBgSync(rfdb.syncSafetyReport(sosReport));
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'SOS Sent to Admin Incident Console',
         body: 'Coordinates, Passenger ID, Driver ID & Trip ID transmitted to Admin & emergency contacts.',
         timestamp: 'Just now',
@@ -2234,7 +2745,7 @@ class RideFlowController extends ChangeNotifier {
     required String evidence,
   }) {
     final report = SafetyReport(
-      id: 'rep_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      id: _nextId('rep'),
       reportedByUserId: currentUser.id,
       incidentKind: IncidentKind.dispute,
       issueType: issueType,

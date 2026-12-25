@@ -220,42 +220,47 @@ class TopDownSeatSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final frontRow = seats.where((s) => s.row == 0).toList()..sort((a, b) => a.column.compareTo(b.column));
-    final rearRow = seats.where((s) => s.row == 1).toList()..sort((a, b) => a.column.compareTo(b.column));
+    final rowsByIndex = <int, List<SeatSlot>>{};
+    for (final seat in seats) {
+      rowsByIndex.putIfAbsent(seat.row, () => []).add(seat);
+    }
+    final sortedRowKeys = rowsByIndex.keys.toList()..sort();
+    for (final k in sortedRowKeys) {
+      rowsByIndex[k]!.sort((a, b) => a.column.compareTo(b.column));
+    }
+    final extraRows = sortedRowKeys.length > 2 ? sortedRowKeys.length - 2 : 0;
+    final cabinWidth = 236.0;
+    final cabinHeight = 325.0 + extraRows * 74.0;
 
     return SizedBox(
-      width: 215,
-      height: 325,
+      width: cabinWidth,
+      height: cabinHeight,
       child: Stack(
         alignment: Alignment.center,
         children: [
-          CustomPaint(size: const Size(215, 325), painter: _CarChassisPainter()),
+          CustomPaint(size: Size(cabinWidth, cabinHeight), painter: _CarChassisPainter()),
           Padding(
-            padding: const EdgeInsets.only(top: 102, bottom: 72, left: 26, right: 26),
+            padding: EdgeInsets.only(
+              top: extraRows > 0 ? 92 : 102,
+              bottom: extraRows > 0 ? 64 : 72,
+              left: 26,
+              right: 26,
+            ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
+              children: sortedRowKeys.map((rowKey) {
+                final rowSeats = rowsByIndex[rowKey]!;
+                return Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: frontRow
+                  children: rowSeats
                       .map((s) => _SeatTile(
                             seat: s,
                             isSelected: selectedSeatIds.contains(s.seatId),
                             onTap: () => onToggleSeat(s.seatId),
                           ))
                       .toList(),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: rearRow
-                      .map((s) => _SeatTile(
-                            seat: s,
-                            isSelected: selectedSeatIds.contains(s.seatId),
-                            onTap: () => onToggleSeat(s.seatId),
-                          ))
-                      .toList(),
-                ),
-              ],
+                );
+              }).toList(),
             ),
           ),
         ],
@@ -314,29 +319,41 @@ class _SeatTile extends StatelessWidget {
       _ => isSelected ? RideFlowColors.royalBlue : Colors.white,
     };
     final fg = (isSelected || seat.status != SeatStatus.available) ? Colors.white : RideFlowColors.deepNavy;
+    final statusLabel = switch (seat.status) {
+      SeatStatus.driver => 'Driver seat',
+      SeatStatus.booked => 'Booked',
+      _ => isSelected ? 'Selected' : 'Available',
+    };
 
-    return GestureDetector(
-      onTap: isSelectable ? onTap : null,
-      child: Container(
-        width: 44,
-        height: 54,
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: isSelected ? RideFlowColors.royalBlueDark : RideFlowColors.border,
-            width: 1.5,
-          ),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(seat.status == SeatStatus.driver ? Icons.directions_car : Icons.event_seat, color: fg, size: 20),
-            Text(
-              seat.status == SeatStatus.driver ? 'DRV' : seat.seatId,
-              style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: fg),
+    return Semantics(
+      label: seat.status == SeatStatus.driver
+          ? 'Driver seat'
+          : 'Seat ${seat.seatId}, ${seat.label}, $statusLabel',
+      button: isSelectable,
+      selected: isSelected,
+      child: GestureDetector(
+        onTap: isSelectable ? onTap : null,
+        child: Container(
+          width: 48,
+          height: 54,
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isSelected ? RideFlowColors.royalBlueDark : RideFlowColors.border,
+              width: 1.5,
             ),
-          ],
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(seat.status == SeatStatus.driver ? Icons.directions_car : Icons.event_seat, color: fg, size: 20),
+              Text(
+                seat.status == SeatStatus.driver ? 'DRV' : seat.seatId,
+                style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: fg),
+              ),
+            ],
+          ),
         ),
       ),
     );

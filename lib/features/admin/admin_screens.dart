@@ -9,6 +9,7 @@ import '../../core/theme/rideflow_theme.dart';
 import '../../core/theme/rideflow_visuals.dart';
 import '../../core/theme/rideflow_widgets.dart';
 import '../driver/kyc_upload_widget.dart';
+import 'admin_account_sheets.dart';
 
 /// Section 3.4: Complete Admin Operations Dashboard
 /// Tabs:
@@ -92,7 +93,7 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
           children: [
             Container(
               width: double.infinity,
-              padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 12, 16, 0),
+              padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 10, 6, 0),
               color: RideFlowColors.midnightNavy,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -103,12 +104,12 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Admin Console', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800)),
+                            Text('Admin Console', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.w800)),
                             Text('KYC, Live SOS, Refunds & Rules', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white70, fontSize: 11)),
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 4),
                       RoleSwitcherPill(
                         activeRole: ctrl.activeRole,
                         onSelectRole: (role) async {
@@ -117,10 +118,17 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
                         },
                       ),
                       IconButton(
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                        padding: const EdgeInsets.only(left: 4),
-                        icon: const Icon(Icons.notifications_none_rounded, color: Colors.white),
+                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                        padding: EdgeInsets.zero,
+                        tooltip: 'Admin Settings',
+                        icon: const Icon(Icons.settings_outlined, color: Colors.white, size: 20),
+                        onPressed: () => context.push('/settings'),
+                      ),
+                      IconButton(
+                        tooltip: 'Notifications',
+                        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.notifications_none_rounded, color: Colors.white, size: 20),
                         onPressed: () => context.push('/notifications'),
                       ),
                     ],
@@ -214,6 +222,59 @@ class _AdminDashboardScreenState extends ConsumerState<AdminDashboardScreen> {
           ],
         ),
         const SizedBox(height: 16),
+        RideFlowCard(
+          color: RideFlowColors.softBlueTint,
+          borderColor: RideFlowColors.softBlueBorder,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.admin_panel_settings_outlined, color: RideFlowColors.royalBlue),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Admin Team & Security', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                        Text(
+                          ctrl.currentUser.email.isNotEmpty
+                              ? 'Signed in as ${ctrl.currentUser.email}'
+                              : 'Default Admin: reneu.ev@gmail.com',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11, color: RideFlowColors.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: RideFlowPrimaryButton(
+                      text: 'Add Admin',
+                      icon: Icons.person_add_alt_1_outlined,
+                      style: RideFlowButtonStyle.royalBlue,
+                      onPressed: () => showAddAdminSheet(context, ctrl),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: RideFlowOutlinedButton(
+                      text: 'Change Password',
+                      icon: Icons.password_rounded,
+                      onPressed: () => showChangePasswordSheet(context, ctrl),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
         RideFlowCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -813,6 +874,43 @@ class _RulesAndAuditTabState extends State<_RulesAndAuditTab> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        const Text('Admin Settings & Account Security', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 10),
+        RideFlowCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                widget.ctrl.currentUser.email.isNotEmpty
+                    ? 'Active Admin: ${widget.ctrl.currentUser.email}'
+                    : 'Default Root Admin: reneu.ev@gmail.com',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: RideFlowColors.royalBlueDark),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: RideFlowPrimaryButton(
+                      text: 'Add Admin',
+                      icon: Icons.person_add_alt_1_outlined,
+                      style: RideFlowButtonStyle.royalBlue,
+                      onPressed: () => showAddAdminSheet(context, widget.ctrl),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: RideFlowOutlinedButton(
+                      text: 'Change Password',
+                      icon: Icons.password_rounded,
+                      onPressed: () => showChangePasswordSheet(context, widget.ctrl),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
         const Text('Commission, Base Rate & Surge Cap Engine', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
         const SizedBox(height: 10),
         RideFlowCard(

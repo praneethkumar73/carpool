@@ -16,14 +16,16 @@ class UserProfileScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final user = ref.watch(rideFlowProvider).currentUser;
+    final ctrl = ref.watch(rideFlowProvider);
+    final user = ctrl.currentUser;
 
     return Scaffold(
       backgroundColor: RideFlowColors.background,
       bottomNavigationBar: RideFlowBottomBar(
         selectedTab: RideFlowTab.profile,
         useNavyFab: true,
-        onSelectTab: (tab) => handleBottomTabNav(context, tab),
+        showPublishFab: ctrl.activeRole == UserRole.publisher,
+        onSelectTab: (tab) => handleBottomTabNav(context, tab, activeRole: ctrl.activeRole),
       ),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 24),

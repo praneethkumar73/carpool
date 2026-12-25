@@ -300,47 +300,74 @@ class DriverKycPreviewStrip extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('$label — ${driver.fullName}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (isLocalFile)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.file(File(path), height: 210, width: double.infinity, fit: BoxFit.cover),
-              )
-            else
-              Container(
-                height: 140,
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: RideFlowColors.softBlueTint,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: RideFlowColors.softBlueBorder),
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.verified_user_outlined, color: RideFlowColors.royalBlue, size: 38),
-                    const SizedBox(height: 8),
-                    Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: Text(
-                        path,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 10, color: RideFlowColors.textSecondary),
+        content: SizedBox(
+          width: 280,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (isLocalFile)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.file(
+                      File(path),
+                      height: 210,
+                      width: 280,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                        height: 140,
+                        width: 280,
+                        decoration: BoxDecoration(
+                          color: RideFlowColors.dangerRedTint,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: RideFlowColors.dangerRed),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            const Icon(Icons.broken_image_outlined, color: RideFlowColors.dangerRed, size: 36),
+                            const SizedBox(height: 6),
+                            Text('Unable to decode $label image', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                          ],
+                        ),
                       ),
                     ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: 10),
-            Text('DL: ${driver.licenseNumber}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-            Text('Aadhaar: ${driver.aadhaarNumber}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-          ],
+                  )
+                else
+                  Container(
+                    height: 140,
+                    width: 280,
+                    decoration: BoxDecoration(
+                      color: RideFlowColors.softBlueTint,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: RideFlowColors.softBlueBorder),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.verified_user_outlined, color: RideFlowColors.royalBlue, size: 38),
+                        const SizedBox(height: 8),
+                        Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Text(
+                            path,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 10, color: RideFlowColors.textSecondary),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 10),
+                Text('DL: ${driver.licenseNumber}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                Text('Aadhaar: ${driver.aadhaarNumber}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              ],
+            ),
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Close')),

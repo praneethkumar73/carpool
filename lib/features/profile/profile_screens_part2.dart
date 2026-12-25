@@ -6,6 +6,7 @@ import '../../core/state/rideflow_controller.dart';
 import '../../core/theme/rideflow_theme.dart';
 import '../../core/theme/rideflow_widgets.dart';
 import '../../services/whatsapp_helper.dart';
+import '../admin/admin_account_sheets.dart';
 
 /// Screen 60: Safety Centre
 class SafetyCentreScreen extends ConsumerStatefulWidget {
@@ -471,10 +472,37 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         secondary: const Icon(Icons.campaign_outlined, color: RideFlowColors.royalBlue),
                         title: const Text('Trip Offers & Updates', style: TextStyle(fontWeight: FontWeight.w600)),
                       ),
+                      const Divider(),
+                      SwitchListTile(
+                        value: ctrl.quickLoginEnabled,
+                        onChanged: (v) => ctrl.setQuickLoginEnabled(v),
+                        contentPadding: EdgeInsets.zero,
+                        secondary: const Icon(Icons.fingerprint_rounded, color: RideFlowColors.royalBlue),
+                        title: const Text('Fingerprint / Device PIN Login', style: TextStyle(fontWeight: FontWeight.w600)),
+                        subtitle: const Text('Unlock RideFlow with your phone fingerprint or screen PIN', style: TextStyle(fontSize: 12)),
+                      ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 12),
+                _SettingRow(
+                  Icons.password_rounded,
+                  'Change Password',
+                  ctrl.currentUser.email.isNotEmpty
+                      ? 'Update password for ${ctrl.currentUser.email}'
+                      : 'Update your account password securely',
+                  onTap: () => showChangePasswordSheet(context, ctrl),
+                ),
+                if (ctrl.isCurrentUserAdmin) ...[
+                  const SizedBox(height: 10),
+                  _SettingRow(
+                    Icons.admin_panel_settings_outlined,
+                    'Add New Admin',
+                    'Create another Administrator account',
+                    onTap: () => showAddAdminSheet(context, ctrl),
+                  ),
+                ],
+                const SizedBox(height: 10),
                 _SettingRow(Icons.lock_outline, 'Privacy', 'Manage permissions & location sharing'),
                 const SizedBox(height: 10),
                 _SettingRow(Icons.language, 'Language', 'English (India) • ₹ INR'),
@@ -533,11 +561,13 @@ class _SettingRow extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
-  const _SettingRow(this.icon, this.title, this.subtitle);
+  final VoidCallback? onTap;
+  const _SettingRow(this.icon, this.title, this.subtitle, {this.onTap});
 
   @override
   Widget build(BuildContext context) {
     return RideFlowCard(
+      onTap: onTap,
       child: Row(
         children: [
           Icon(icon, color: RideFlowColors.deepNavy),

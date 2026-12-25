@@ -124,5 +124,44 @@ void main() {
       expect(ctrl2.hasCompletedOnboarding, isTrue);
       expect(ctrl2.resolveInitialRoute(), '/login');
     });
+
+    test('closing and relaunching the app (requireLoginOnColdStart: true) ALWAYS asks for login while preserving workspace data & quick-login user', () async {
+      final ctrl1 = RideFlowController(autoLoadSession: false);
+      await ctrl1.hydrateFromStorage();
+
+      await ctrl1.registerUser(
+        firstName: 'Prem',
+        lastName: 'Rao',
+        email: 'prem@rideflow.in',
+        phone: '+91 98765 11122',
+        city: 'Hyderabad',
+        password: 'password123',
+        role: UserRole.publisher,
+      );
+      ctrl1.addVehicleWithCompliance(
+        make: 'Hyundai',
+        model: 'Creta',
+        color: 'Black',
+        plate: 'TS 09 AB 1122',
+        rcNumber: 'RC-TS09-1122',
+        insuranceExpiry: '2028-12-31',
+        pucExpiry: '2028-06-30',
+      );
+      ctrl1.recordRoute('/driver-dashboard');
+      await ctrl1.saveFullStateNow();
+
+      // App closed and relaunched -> main() calls hydrateFromStorage(requireLoginOnColdStart: true)
+      final ctrl2 = RideFlowController(autoLoadSession: false);
+      await ctrl2.hydrateFromStorage(requireLoginOnColdStart: true);
+
+      expect(ctrl2.isAuthenticated, isFalse, reason: 'Closed & relaunched app must always ask for login');
+      expect(ctrl2.hasCompletedOnboarding, isTrue);
+      expect(ctrl2.resolveInitialRoute(), '/login');
+      expect(ctrl2.canUseDevicePinOrBiometricLogin, isTrue, reason: 'Fingerprint / Device PIN quick login stays ready');
+      expect(ctrl2.quickLoginUser?.email, 'prem@rideflow.in');
+      // All workspace data remains intact once user logs back in!
+      expect(ctrl2.publishers.length, 1);
+      expect(ctrl2.vehicles.length, 1);
+    });
   });
 }

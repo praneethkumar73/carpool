@@ -1,4 +1,5 @@
 import 'package:go_router/go_router.dart';
+import '../core/models/rideflow_models.dart';
 import '../core/state/rideflow_controller.dart';
 import '../features/admin/admin_screens.dart';
 import '../features/auth/auth_screens.dart';
@@ -25,6 +26,14 @@ GoRouter createRideFlowRouter({
 
   final router = GoRouter(
     initialLocation: startLoc,
+    redirect: (context, state) {
+      if (controller != null &&
+          controller.activeRole == UserRole.passenger &&
+          state.uri.path.startsWith('/publish')) {
+        return '/home';
+      }
+      return null;
+    },
     routes: _rideFlowRoutes,
   );
 

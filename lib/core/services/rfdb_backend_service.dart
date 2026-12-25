@@ -13,6 +13,7 @@ class RfdbAuthResult {
   final String? userId;
   final UserRole? role;
   final String? fullName;
+  final String? email;
   final String? phone;
   final String? city;
   final bool emailVerified;
@@ -24,12 +25,21 @@ class RfdbAuthResult {
     this.userId,
     this.role,
     this.fullName,
+    this.email,
     this.phone,
     this.city,
     this.emailVerified = false,
     this.phoneVerified = false,
     this.error,
   });
+}
+
+/// Result of changing a user or admin account password in `rideflow.rfdb`.
+class RfdbPasswordChangeResult {
+  final bool ok;
+  final String? error;
+
+  const RfdbPasswordChangeResult({required this.ok, this.error});
 }
 
 /// RideFlow backend service backed exclusively by the encrypted `rideflow.rfdb` file
@@ -40,6 +50,15 @@ class RfdbAuthResult {
 /// Never silently swallows network/API or duplicate validation errors.
 class RfdbBackendService {
   static const String officialSenderEmail = 'reneu.ev@gmail.com';
+  static const String defaultAdminEmail = 'reneu.ev@gmail.com';
+  static const String defaultAdminUserId = 'admin_root_reneu';
+  static const String defaultAdminPhone = '+919632361900';
+
+  /// Salted PBKDF2-HMAC-SHA256 bootstrap hash for default root admin (`reneu.ev@gmail.com`).
+  /// Once persisted or updated via Change Password in `rideflow.rfdb`, the stored hash in
+  /// `rideflow.rfdb` is always authoritative.
+  static const String _defaultAdminBootstrapHash =
+      r'pbkdf2_sha256$100000$38Y4l65Nqr1i6GL/e8hl0w==$PMwIGdDDcEYxWVWJCHkgliIn/xH4NWjCtQImzg1KsIo=';
 
   final RfdbDriveClient? _client;
   final List<Map<String, dynamic>> _localUsers = [];
@@ -115,6 +134,11 @@ class RfdbBackendService {
     if (roleErr != null) throw InputValidationException(roleErr);
 
     final normalizedEmail = Validators.normalizeEmail(email);
+    if (normalizedEmail == defaultAdminEmail) {
+      throw const DuplicateEmailException(
+        'reneu.ev@gmail.com is reserved as the default Admin account. Please log in instead.',
+      );
+    }
     final canonicalPhone = Validators.normalizeIndianMobile(phone)!;
     final cleanName = fullName.trim();
     final cleanCity = city.trim();
@@ -161,6 +185,7 @@ class RfdbBackendService {
           userId: userId,
           role: role,
           fullName: cleanName,
+          email: normalizedEmail,
           phone: canonicalPhone,
           city: cleanCity,
         );
@@ -191,6 +216,7 @@ class RfdbBackendService {
       userId: userId,
       role: role,
       fullName: cleanName,
+      email: normalizedEmail,
       phone: canonicalPhone,
       city: cleanCity,
     );
@@ -219,62 +245,377 @@ class RfdbBackendService {
     }
   }
 
-  /// Verifies email + password against the `users` table in `rideflow.rfdb` using PBKDF2-SHA256.
-  /// Surfaces Drive network/API errors instead of silently falling back.
-  Future<RfdbAuthResult> signInWithEmail(String email, String password) async {
-    final emailErr = Validators.validateEmail(email);
-    if (emailErr != null) {
-      return RfdbAuthResult(ok: false, error: emailErr);
-    }
-    final normalizedEmail = Validators.normalizeEmail(email);
+  Map<String, dynamic> _buildDefaultAdminRecord({String? passwordHash}) => <String, dynamic>{
+        'userId': defaultAdminUserId,
+        'fullName': 'RideFlow Admin',
+        'phone': defaultAdminPhone,
+        'email': defaultAdminEmail,
+        'city': 'India',
+        'role': UserRole.admin.name,
+        'passwordHash': passwordHash ?? _defaultAdminBootstrapHash,
+        'emailVerified': true,
+        'phoneVerified': true,
+        'isDefaultAdmin': true,
+        'createdAt': DateTime.now().toUtc().toIso8601String(),
+        'isActive': true,
+      };
 
-    Map<String, dynamic>? found = _localUsers
-        .where((u) => Validators.normalizeEmail((u['email'] ?? '').toString()) == normalizedEmail)
-        .firstOrNull;
+  /// Verifies Email OR 10-digit Indian Mobile Number + password against `users` in `rideflow.rfdb`
+  /// using PBKDF2-SHA256.
+  /// `reneu.ev@gmail.com` (and its default admin phone `+919632361900`) automatically resolves to Admin.
+  Future<RfdbAuthResult> signInWithIdentifier(String identifier, String password) async {
+    final idErr = Validators.validateEmailOrIndianMobile(identifier);
+    if (idErr != null) {
+      return RfdbAuthResult(ok: false, error: idErr);
+    }
+
+    final isEmail = Validators.isEmailIdentifier(identifier);
+    final normalizedEmail = isEmail ? Validators.normalizeEmail(identifier) : '';
+    final canonicalPhone = isEmail ? '' : Validators.normalizeIndianMobile(identifier)!;
+    final isDefaultAdmin = (isEmail && normalizedEmail == defaultAdminEmail) ||
+        (!isEmail && canonicalPhone == defaultAdminPhone);
+
+    bool matchesRecord(Map<String, dynamic> u) {
+      if (isEmail) {
+        return Validators.normalizeEmail((u['email'] ?? '').toString()) == normalizedEmail;
+      }
+      return Validators.normalizePhoneForComparison((u['phone'] ?? '').toString()) == canonicalPhone;
+    }
+
+    Map<String, dynamic>? found = _localUsers.where(matchesRecord).firstOrNull;
     final client = _client;
     if (client != null) {
       try {
         lastError = null;
         final snap = await client.readDatabase(forceRefresh: true);
-        found = snap.database.users
-            .where((u) => Validators.normalizeEmail((u['email'] ?? '').toString()) == normalizedEmail)
-            .firstOrNull;
+        found = snap.database.users.where(matchesRecord).firstOrNull;
       } catch (e) {
         lastError = 'Could not read users from Google Drive (rideflow.rfdb): $e';
         debugPrint('[RFDB] Login read FAILED: $e');
         return RfdbAuthResult(ok: false, error: lastError);
       }
+
       if (found == null) {
-        return const RfdbAuthResult(
+        if (isDefaultAdmin) {
+          final validBootstrap = await PasswordHasher.verifyPassword(password, _defaultAdminBootstrapHash);
+          if (!validBootstrap) {
+            return const RfdbAuthResult(ok: false, error: 'Invalid credentials. Please check your password.');
+          }
+          final adminRecord = _buildDefaultAdminRecord();
+          try {
+            await client.mutate(
+              (db) {
+                final existsNow = db.users.any(
+                  (u) => Validators.normalizeEmail((u['email'] ?? '').toString()) == defaultAdminEmail,
+                );
+                if (existsNow) return db;
+                return db.copyWith(users: RfdbDatabase.upsertById(db.users, 'userId', adminRecord));
+              },
+              forceRefreshBeforeWrite: true,
+            );
+          } catch (e) {
+            debugPrint('[RFDB] Default admin bootstrap sync note: $e');
+          }
+          _localUsers.removeWhere((u) => Validators.normalizeEmail((u['email'] ?? '').toString()) == defaultAdminEmail);
+          _localUsers.insert(0, adminRecord);
+          return const RfdbAuthResult(
+            ok: true,
+            userId: defaultAdminUserId,
+            role: UserRole.admin,
+            fullName: 'RideFlow Admin',
+            email: defaultAdminEmail,
+            phone: defaultAdminPhone,
+            city: 'India',
+            emailVerified: true,
+            phoneVerified: true,
+          );
+        }
+        return RfdbAuthResult(
           ok: false,
-          error: 'No account found with this email in rideflow.rfdb. Please Sign Up first.',
+          error: isEmail
+              ? 'No account found with this email ID in rideflow.rfdb. Please Sign Up first.'
+              : 'No account found with this mobile number in rideflow.rfdb. Please Sign Up first.',
         );
       }
     } else if (found == null) {
+      if (isDefaultAdmin) {
+        final validBootstrap = await PasswordHasher.verifyPassword(password, _defaultAdminBootstrapHash);
+        if (!validBootstrap) {
+          return const RfdbAuthResult(ok: false, error: 'Invalid credentials. Please check your password.');
+        }
+        final adminRecord = _buildDefaultAdminRecord();
+        _localUsers.insert(0, adminRecord);
+        return const RfdbAuthResult(
+          ok: true,
+          userId: defaultAdminUserId,
+          role: UserRole.admin,
+          fullName: 'RideFlow Admin',
+          email: defaultAdminEmail,
+          phone: defaultAdminPhone,
+          city: 'India',
+          emailVerified: true,
+          phoneVerified: true,
+        );
+      }
       // Offline unit-test mode when RFDB_WEB_APP_URL is not provided
-      return const RfdbAuthResult(ok: true, userId: null);
+      return RfdbAuthResult(
+        ok: true,
+        userId: null,
+        email: isEmail ? normalizedEmail : null,
+        phone: isEmail ? null : canonicalPhone,
+      );
     }
 
-    final storedHash = (found['passwordHash'] as String?) ?? '';
+    if (found['isActive'] == false) {
+      return const RfdbAuthResult(
+        ok: false,
+        error: 'This account has been suspended by an Administrator.',
+      );
+    }
+
+    final foundEmail = Validators.normalizeEmail((found['email'] ?? '').toString());
+    final foundIsDefaultAdmin = isDefaultAdmin || foundEmail == defaultAdminEmail;
+    final storedHash = (found['passwordHash'] as String?) ?? (foundIsDefaultAdmin ? _defaultAdminBootstrapHash : '');
     if (storedHash.isNotEmpty) {
       final valid = await PasswordHasher.verifyPassword(password, storedHash);
       if (!valid) {
-        return const RfdbAuthResult(ok: false, error: 'Invalid email or password.');
+        return const RfdbAuthResult(ok: false, error: 'Invalid email/mobile or password.');
       }
     }
 
-    final roleName = (found['role'] as String?) ?? 'passenger';
+    final roleName = foundIsDefaultAdmin ? UserRole.admin.name : ((found['role'] as String?) ?? 'passenger');
     final matchedRole = UserRole.values.where((r) => r.name == roleName).firstOrNull ?? UserRole.passenger;
     return RfdbAuthResult(
       ok: true,
       userId: found['userId'] as String?,
       role: matchedRole,
       fullName: found['fullName'] as String?,
+      email: foundEmail.isNotEmpty ? foundEmail : (isEmail ? normalizedEmail : null),
       phone: found['phone'] as String?,
       city: found['city'] as String?,
-      emailVerified: found['emailVerified'] == true,
-      phoneVerified: found['phoneVerified'] == true,
+      emailVerified: foundIsDefaultAdmin || found['emailVerified'] == true,
+      phoneVerified: foundIsDefaultAdmin || found['phoneVerified'] == true,
     );
+  }
+
+  /// Backward-compatible alias for [signInWithIdentifier].
+  Future<RfdbAuthResult> signInWithEmail(String email, String password) =>
+      signInWithIdentifier(email, password);
+
+  /// Verifies that a previously linked Quick-Login (Fingerprint / Device PIN) account
+  /// still exists and is active inside `rideflow.rfdb` before resuming its session.
+  Future<RfdbAuthResult> lookupAccountForQuickLogin({
+    required String email,
+    String? phone,
+  }) async {
+    final normalizedEmail = Validators.normalizeEmail(email);
+    final canonicalPhone = (phone != null && phone.trim().isNotEmpty)
+        ? Validators.normalizePhoneForComparison(phone)
+        : '';
+    final isDefaultAdmin = normalizedEmail == defaultAdminEmail;
+
+    bool matches(Map<String, dynamic> u) {
+      if (normalizedEmail.isNotEmpty &&
+          Validators.normalizeEmail((u['email'] ?? '').toString()) == normalizedEmail) {
+        return true;
+      }
+      if (canonicalPhone.isNotEmpty &&
+          Validators.normalizePhoneForComparison((u['phone'] ?? '').toString()) == canonicalPhone) {
+        return true;
+      }
+      return false;
+    }
+
+    final client = _client;
+    if (client == null) {
+      final local = _localUsers.where(matches).firstOrNull;
+      if (local != null && local['isActive'] == false) {
+        return const RfdbAuthResult(ok: false, error: 'This account has been suspended by an Administrator.');
+      }
+      final roleName = isDefaultAdmin ? UserRole.admin.name : (local?['role'] as String?);
+      return RfdbAuthResult(
+        ok: true,
+        userId: local?['userId'] as String?,
+        role: roleName != null ? UserRole.values.where((r) => r.name == roleName).firstOrNull : null,
+        fullName: local?['fullName'] as String?,
+        email: normalizedEmail.isNotEmpty ? normalizedEmail : null,
+        phone: (local?['phone'] as String?) ?? (canonicalPhone.isNotEmpty ? canonicalPhone : null),
+        city: local?['city'] as String?,
+        emailVerified: isDefaultAdmin || local?['emailVerified'] == true,
+        phoneVerified: isDefaultAdmin || local?['phoneVerified'] == true,
+      );
+    }
+
+    try {
+      final snap = await client.readDatabase(forceRefresh: true);
+      final found = snap.database.users.where(matches).firstOrNull;
+      if (found == null) {
+        if (isDefaultAdmin) {
+          return const RfdbAuthResult(
+            ok: true,
+            userId: defaultAdminUserId,
+            role: UserRole.admin,
+            fullName: 'RideFlow Admin',
+            email: defaultAdminEmail,
+            phone: defaultAdminPhone,
+            city: 'India',
+            emailVerified: true,
+            phoneVerified: true,
+          );
+        }
+        return const RfdbAuthResult(
+          ok: false,
+          error: 'Linked account no longer exists in rideflow.rfdb. Please sign in with your password.',
+        );
+      }
+      if (found['isActive'] == false) {
+        return const RfdbAuthResult(
+          ok: false,
+          error: 'This account has been suspended by an Administrator.',
+        );
+      }
+      final foundEmail = Validators.normalizeEmail((found['email'] ?? '').toString());
+      final roleName = (isDefaultAdmin || foundEmail == defaultAdminEmail)
+          ? UserRole.admin.name
+          : ((found['role'] as String?) ?? 'passenger');
+      final matchedRole = UserRole.values.where((r) => r.name == roleName).firstOrNull ?? UserRole.passenger;
+      return RfdbAuthResult(
+        ok: true,
+        userId: found['userId'] as String?,
+        role: matchedRole,
+        fullName: found['fullName'] as String?,
+        email: foundEmail,
+        phone: found['phone'] as String?,
+        city: found['city'] as String?,
+        emailVerified: isDefaultAdmin || found['emailVerified'] == true,
+        phoneVerified: isDefaultAdmin || found['phoneVerified'] == true,
+      );
+    } catch (e) {
+      lastError = 'Could not verify account with Google Drive: $e';
+      return RfdbAuthResult(ok: false, error: lastError);
+    }
+  }
+
+  /// Changes the logged-in user's (or Admin's) password in `rideflow.rfdb` after verifying
+  /// [currentPassword] against the stored PBKDF2-SHA256 hash.
+  Future<RfdbPasswordChangeResult> changePassword({
+    required String email,
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final emailErr = Validators.validateEmail(email);
+    if (emailErr != null) {
+      return RfdbPasswordChangeResult(ok: false, error: emailErr);
+    }
+    if (currentPassword.isEmpty) {
+      return const RfdbPasswordChangeResult(ok: false, error: 'Please enter your current password.');
+    }
+    final newPassErr = Validators.validatePassword(newPassword);
+    if (newPassErr != null) {
+      return RfdbPasswordChangeResult(ok: false, error: newPassErr);
+    }
+    if (currentPassword == newPassword) {
+      return const RfdbPasswordChangeResult(
+        ok: false,
+        error: 'New password must be different from your current password.',
+      );
+    }
+
+    final normalizedEmail = Validators.normalizeEmail(email);
+    final isDefaultAdmin = normalizedEmail == defaultAdminEmail;
+    final client = _client;
+
+    if (client != null) {
+      try {
+        lastError = null;
+        final snap = await client.readDatabase(forceRefresh: true);
+        var found = snap.database.users
+            .where((u) => Validators.normalizeEmail((u['email'] ?? '').toString()) == normalizedEmail)
+            .firstOrNull;
+        if (found == null && isDefaultAdmin) {
+          found = _buildDefaultAdminRecord();
+        }
+        if (found == null) {
+          return const RfdbPasswordChangeResult(
+            ok: false,
+            error: 'Account not found in rideflow.rfdb.',
+          );
+        }
+
+        final existingHash = (found['passwordHash'] as String?) ?? (isDefaultAdmin ? _defaultAdminBootstrapHash : '');
+        if (existingHash.isNotEmpty) {
+          final matchesCurrent = await PasswordHasher.verifyPassword(currentPassword, existingHash);
+          if (!matchesCurrent) {
+            return const RfdbPasswordChangeResult(ok: false, error: 'Current password is incorrect.');
+          }
+        }
+
+        final newHash = await PasswordHasher.hashPassword(newPassword);
+        final nowIso = DateTime.now().toUtc().toIso8601String();
+        final baseRecord = Map<String, dynamic>.from(found);
+        await client.mutate(
+          (db) {
+            final currentRec = db.users
+                    .where((u) => Validators.normalizeEmail((u['email'] ?? '').toString()) == normalizedEmail)
+                    .firstOrNull ??
+                baseRecord;
+            final updatedRec = <String, dynamic>{
+              ...currentRec,
+              'passwordHash': newHash,
+              'passwordUpdatedAt': nowIso,
+            };
+            return db.copyWith(users: RfdbDatabase.upsertById(db.users, 'userId', updatedRec));
+          },
+          forceRefreshBeforeWrite: true,
+        );
+
+        final localIdx = _localUsers.indexWhere(
+          (u) => Validators.normalizeEmail((u['email'] ?? '').toString()) == normalizedEmail,
+        );
+        final updatedLocal = <String, dynamic>{
+          ...baseRecord,
+          'passwordHash': newHash,
+          'passwordUpdatedAt': nowIso,
+        };
+        if (localIdx >= 0) {
+          _localUsers[localIdx] = updatedLocal;
+        } else {
+          _localUsers.insert(0, updatedLocal);
+        }
+        debugPrint('[RFDB] Password updated in rideflow.rfdb for $normalizedEmail');
+        return const RfdbPasswordChangeResult(ok: true);
+      } catch (e) {
+        lastError = 'Could not update password in rideflow.rfdb: $e';
+        debugPrint('[RFDB] changePassword FAILED: $e');
+        return RfdbPasswordChangeResult(ok: false, error: lastError);
+      }
+    }
+
+    // Offline unit-test mode
+    var idx = _localUsers.indexWhere(
+      (u) => Validators.normalizeEmail((u['email'] ?? '').toString()) == normalizedEmail,
+    );
+    if (idx < 0 && isDefaultAdmin) {
+      _localUsers.insert(0, _buildDefaultAdminRecord());
+      idx = 0;
+    }
+    if (idx < 0) {
+      return const RfdbPasswordChangeResult(ok: false, error: 'Account not found.');
+    }
+    final existingHash = (_localUsers[idx]['passwordHash'] as String?) ?? '';
+    if (existingHash.isNotEmpty) {
+      final matchesCurrent = await PasswordHasher.verifyPassword(currentPassword, existingHash);
+      if (!matchesCurrent) {
+        return const RfdbPasswordChangeResult(ok: false, error: 'Current password is incorrect.');
+      }
+    }
+    final newHash = await PasswordHasher.hashPassword(newPassword);
+    _localUsers[idx] = {
+      ..._localUsers[idx],
+      'passwordHash': newHash,
+      'passwordUpdatedAt': DateTime.now().toUtc().toIso8601String(),
+    };
+    return const RfdbPasswordChangeResult(ok: true);
   }
 
   /// Upserts a user profile into `users` inside `rideflow.rfdb`, enforcing no duplicate

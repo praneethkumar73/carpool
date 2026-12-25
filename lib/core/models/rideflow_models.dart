@@ -529,20 +529,26 @@ List<SeatSlot> defaultSeatLayout({int totalPassengerSeats = 4, int bookedCount =
   final slots = <SeatSlot>[
     const SeatSlot(seatId: 'D1', label: 'Driver', row: 0, column: 0, status: SeatStatus.driver),
   ];
-  final coords = [
+  final count = totalPassengerSeats < 0 ? 0 : totalPassengerSeats;
+  const presetCoords = [
     ('P1', 'Front Left', 0, 2),
-    ('P2', 'Rear Left', 1, 0),
-    ('P3', 'Rear Center', 1, 1),
-    ('P4', 'Rear Right', 1, 2),
-  ].take(totalPassengerSeats.clamp(1, 4)).toList();
+    ('P2', 'Row 2 Left', 1, 0),
+    ('P3', 'Row 2 Center', 1, 1),
+    ('P4', 'Row 2 Right', 1, 2),
+    ('P5', 'Row 3 Left', 2, 0),
+    ('P6', 'Row 3 Center', 2, 1),
+    ('P7', 'Row 3 Right', 2, 2),
+  ];
 
-  for (var i = 0; i < coords.length; i++) {
-    final c = coords[i];
+  for (var i = 0; i < count; i++) {
+    final (seatId, label, row, col) = i < presetCoords.length
+        ? presetCoords[i]
+        : ('P${i + 1}', 'Seat ${i + 1}', 2 + ((i - 4) ~/ 3), (i - 4) % 3);
     slots.add(SeatSlot(
-      seatId: c.$1,
-      label: c.$2,
-      row: c.$3,
-      column: c.$4,
+      seatId: seatId,
+      label: label,
+      row: row,
+      column: col,
       status: i < bookedCount ? SeatStatus.booked : SeatStatus.available,
     ));
   }
@@ -731,7 +737,7 @@ class SearchQuery {
   final LocationPoint? origin;
   final LocationPoint? destination;
   final String date;
-  final TimePreference timePreference;
+  final TimePreference? timePreference;
   final int passengerCount;
   final bool infantSeat;
   final bool extraLuggage;
@@ -741,9 +747,9 @@ class SearchQuery {
   const SearchQuery({
     this.origin,
     this.destination,
-    this.date = 'Dec 20, 2026',
-    this.timePreference = TimePreference.morning,
-    this.passengerCount = 2,
+    this.date = '',
+    this.timePreference,
+    this.passengerCount = 1,
     this.infantSeat = false,
     this.extraLuggage = true,
     this.sortOption = SortOption.cheapest,
@@ -755,6 +761,7 @@ class SearchQuery {
     LocationPoint? destination,
     String? date,
     TimePreference? timePreference,
+    bool clearTimePreference = false,
     int? passengerCount,
     bool? infantSeat,
     bool? extraLuggage,
@@ -765,7 +772,7 @@ class SearchQuery {
       origin: origin ?? this.origin,
       destination: destination ?? this.destination,
       date: date ?? this.date,
-      timePreference: timePreference ?? this.timePreference,
+      timePreference: clearTimePreference ? null : (timePreference ?? this.timePreference),
       passengerCount: passengerCount ?? this.passengerCount,
       infantSeat: infantSeat ?? this.infantSeat,
       extraLuggage: extraLuggage ?? this.extraLuggage,
@@ -903,6 +910,7 @@ class Booking {
   });
 
   Booking copyWith({
+    Ride? ride,
     BookingStatus? status,
     String? boardingOtp,
     String? cancellationReason,
@@ -911,7 +919,7 @@ class Booking {
       Booking(
         id: id,
         rideId: rideId,
-        ride: ride,
+        ride: ride ?? this.ride,
         passengerId: passengerId,
         passengerName: passengerName,
         passengerPhone: passengerPhone,

@@ -12,6 +12,7 @@ RideFlowController _createControllerWithApprovedVehicle({
   bool addApprovedDriver = false,
 }) {
   final ctrl = RideFlowController(kycOcrService: ocrService);
+  ctrl.activeRole = UserRole.publisher;
   ctrl.createPublisherAccount(
     companyName: 'Deccan Fleet',
     ownerName: 'Prem',
@@ -105,21 +106,21 @@ void main() {
       final ctrl = _createControllerWithApprovedVehicle();
 
       // Low short-hop fare (₹80)
-      ctrl.updatePublishDraft((d) => d.copyWith(pricePerSeat: 80));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 20, 2026', departureTime: '08:00 AM', pricePerSeat: 80));
       final lowRide = await ctrl.publishRide();
       expect(lowRide.pricePerSeat, 80);
       expect(ctrl.filteredRides.any((r) => r.id == lowRide.id), isTrue);
 
-      // High long-distance fare (₹4,500)
-      ctrl.updatePublishDraft((d) => d.copyWith(pricePerSeat: 4500));
+      // High long-distance fare (₹4,500) on a non-conflicting schedule
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 21, 2026', departureTime: '08:00 AM', pricePerSeat: 4500));
       final highRide = await ctrl.publishRide();
       expect(highRide.pricePerSeat, 4500);
       expect(ctrl.filteredRides.any((r) => r.id == highRide.id), isTrue);
 
       // Zero or negative fare is still rejected
-      ctrl.updatePublishDraft((d) => d.copyWith(pricePerSeat: 0));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 22, 2026', pricePerSeat: 0));
       await expectLater(() => ctrl.publishRide(), throwsA(isA<InputValidationException>()));
-      ctrl.updatePublishDraft((d) => d.copyWith(pricePerSeat: -50));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 22, 2026', pricePerSeat: -50));
       await expectLater(() => ctrl.publishRide(), throwsA(isA<InputValidationException>()));
     });
   });

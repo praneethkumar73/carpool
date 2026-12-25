@@ -10,13 +10,22 @@ import '../../core/theme/rideflow_theme.dart';
 import '../../core/theme/rideflow_visuals.dart';
 import '../../core/theme/rideflow_widgets.dart';
 
-void handleBottomTabNav(BuildContext context, RideFlowTab tab) {
+void handleBottomTabNav(BuildContext context, RideFlowTab tab, {UserRole? activeRole}) {
   switch (tab) {
     case RideFlowTab.home:
-      context.go('/home');
+      context.go(activeRole == UserRole.publisher ? '/driver-dashboard' : '/home');
     case RideFlowTab.search:
       context.push('/search-results');
     case RideFlowTab.publish:
+      if (activeRole != UserRole.publisher) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Passengers cannot publish rides. Switch to the Publisher role to publish a ride.'),
+            backgroundColor: RideFlowColors.dangerRed,
+          ),
+        );
+        return;
+      }
       context.push('/publish/step1');
     case RideFlowTab.chat:
       context.go('/chat');
@@ -55,7 +64,8 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
       backgroundColor: RideFlowColors.background,
       bottomNavigationBar: RideFlowBottomBar(
         selectedTab: RideFlowTab.home,
-        onSelectTab: (tab) => handleBottomTabNav(context, tab),
+        showPublishFab: false,
+        onSelectTab: (tab) => handleBottomTabNav(context, tab, activeRole: ctrl.activeRole),
       ),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 24),
@@ -65,7 +75,7 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
             children: [
               Container(
                 width: double.infinity,
-                padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 14, 20, 46),
+                padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 10, 12, 42),
                 decoration: const BoxDecoration(
                   color: RideFlowColors.midnightNavy,
                   borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
@@ -83,7 +93,7 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 4),
                     RoleSwitcherPill(
                       activeRole: ctrl.activeRole,
                       onSelectRole: (role) async {
@@ -92,9 +102,9 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
                       },
                     ),
                     IconButton(
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                      padding: const EdgeInsets.only(left: 4),
+                      tooltip: 'Notifications',
+                      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                      padding: EdgeInsets.zero,
                       icon: const Icon(Icons.notifications_none_rounded, color: Colors.white),
                       onPressed: () => context.push('/notifications'),
                     ),
@@ -142,7 +152,7 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
               child: RideFlowCard(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                 color: ctrl.userCurrentLocation != null ? RideFlowColors.emeraldTint : RideFlowColors.amberTint,
                 borderColor: ctrl.userCurrentLocation != null
                     ? RideFlowColors.emerald.withValues(alpha: 0.4)
@@ -154,37 +164,40 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
                     ctrl.requestLocationPermissionAndFetch(applyAsOrigin: true);
                   }
                 },
-                child: Row(
-                  children: [
-                    Icon(
-                      ctrl.isLocatingUser
-                          ? Icons.gps_not_fixed
-                          : ctrl.userCurrentLocation != null
-                              ? Icons.my_location_rounded
-                              : Icons.location_off_outlined,
-                      size: 18,
-                      color: ctrl.userCurrentLocation != null ? RideFlowColors.emerald : RideFlowColors.amber,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 24),
+                  child: Row(
+                    children: [
+                      Icon(
                         ctrl.isLocatingUser
-                            ? 'Detecting your current Indian GPS location...'
+                            ? Icons.gps_not_fixed
                             : ctrl.userCurrentLocation != null
-                                ? 'Near ${ctrl.userCurrentLocation!.name}, ${ctrl.userCurrentLocation!.city} • Autofill sorted by distance'
-                                : 'Tap to allow Location Permission for nearby Indian pickup autofill',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: ctrl.userCurrentLocation != null ? RideFlowColors.deepNavy : RideFlowColors.textPrimary,
+                                ? Icons.my_location_rounded
+                                : Icons.location_off_outlined,
+                        size: 18,
+                        color: ctrl.userCurrentLocation != null ? RideFlowColors.emerald : RideFlowColors.amber,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          ctrl.isLocatingUser
+                              ? 'Detecting your current Indian GPS location...'
+                              : ctrl.userCurrentLocation != null
+                                  ? 'Near ${ctrl.userCurrentLocation!.name}, ${ctrl.userCurrentLocation!.city} • Autofill sorted by distance'
+                                  : 'Tap to allow Location Permission for nearby Indian pickup autofill',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: ctrl.userCurrentLocation != null ? RideFlowColors.deepNavy : RideFlowColors.textPrimary,
+                          ),
                         ),
                       ),
-                    ),
-                    if (ctrl.userCurrentLocation == null)
-                      const Icon(Icons.chevron_right, size: 18, color: RideFlowColors.textSecondary),
-                  ],
+                      if (ctrl.userCurrentLocation == null)
+                        const Icon(Icons.chevron_right, size: 18, color: RideFlowColors.textSecondary),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -198,38 +211,45 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
                     color: RideFlowColors.softBlueTint,
                     borderColor: RideFlowColors.softBlueBorder,
                     onTap: () => context.push('/passenger-trips'),
-                    child: const Row(
-                      children: [
-                        Icon(Icons.confirmation_number_outlined, color: RideFlowColors.royalBlue, size: 20),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('My Trips & OTP', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                              Text('Upcoming • Past • Cancelled', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: RideFlowColors.textSecondary)),
-                            ],
+                    child: const SizedBox(
+                      height: 36,
+                      child: Row(
+                        children: [
+                          Icon(Icons.confirmation_number_outlined, color: RideFlowColors.royalBlue, size: 20),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('My Trips & OTP', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                                Text('Upcoming • Past • Cancelled', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10, color: RideFlowColors.textSecondary)),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
                 const SizedBox(width: 10),
                 RideFlowCard(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   color: RideFlowColors.dangerRedTint,
                   borderColor: RideFlowColors.dangerRed.withValues(alpha: 0.35),
                   onTap: () {
                     ctrl.triggerSos();
                     context.push('/emergency');
                   },
-                  child: const Row(
-                    children: [
-                      Icon(Icons.sos_rounded, color: RideFlowColors.dangerRed, size: 22),
-                      SizedBox(width: 4),
-                      Text('SOS', style: TextStyle(fontWeight: FontWeight.w800, color: RideFlowColors.dangerRed, fontSize: 13)),
-                    ],
+                  child: const SizedBox(
+                    height: 36,
+                    child: Row(
+                      children: [
+                        Icon(Icons.sos_rounded, color: RideFlowColors.dangerRed, size: 22),
+                        SizedBox(width: 4),
+                        Text('SOS', style: TextStyle(fontWeight: FontWeight.w800, color: RideFlowColors.dangerRed, fontSize: 13)),
+                      ],
+                    ),
                   ),
                 ),
               ],
@@ -245,8 +265,12 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
                     child: Text('Popular Routes', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                   ),
                   const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: () => context.push('/search-results'),
+                  TextButton(
+                    onPressed: () => context.push('/search-results'),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
                     child: const Text('See all', style: TextStyle(color: RideFlowColors.royalBlue, fontWeight: FontWeight.w600)),
                   ),
                 ],
@@ -1162,28 +1186,38 @@ class _PassengerCountScreenState extends ConsumerState<PassengerCountScreen> {
       body: Column(
         children: [
           Expanded(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(24),
               child: Column(
                 children: [
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      _StepperCircle(icon: Icons.remove, onTap: () => setState(() => _count = (_count - 1).clamp(1, 4))),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 36),
-                        child: Column(
-                          children: [
-                            Text('$_count', style: const TextStyle(fontSize: 44, fontWeight: FontWeight.w800)),
-                            const Text('Seats', style: TextStyle(color: RideFlowColors.textSecondary)),
-                          ],
+                      _StepperCircle(
+                        icon: Icons.remove,
+                        semanticsLabel: 'Decrease seats',
+                        onTap: () => setState(() => _count = (_count - 1).clamp(1, 4)),
+                      ),
+                      Flexible(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          child: Column(
+                            children: [
+                              Text('$_count', style: const TextStyle(fontSize: 44, fontWeight: FontWeight.w800)),
+                              const Text('Seats', style: TextStyle(color: RideFlowColors.textSecondary)),
+                            ],
+                          ),
                         ),
                       ),
-                      _StepperCircle(icon: Icons.add, onTap: () => setState(() => _count = (_count + 1).clamp(1, 4))),
+                      _StepperCircle(
+                        icon: Icons.add,
+                        semanticsLabel: 'Increase seats',
+                        onTap: () => setState(() => _count = (_count + 1).clamp(1, 4)),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 36),
+                  const SizedBox(height: 28),
                   RideFlowCard(
                     child: Column(
                       children: [
@@ -1233,18 +1267,23 @@ class _PassengerCountScreenState extends ConsumerState<PassengerCountScreen> {
 
 class _StepperCircle extends StatelessWidget {
   final IconData icon;
+  final String semanticsLabel;
   final VoidCallback onTap;
-  const _StepperCircle({required this.icon, required this.onTap});
+  const _StepperCircle({required this.icon, required this.semanticsLabel, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 48,
-        height: 48,
-        decoration: const BoxDecoration(shape: BoxShape.circle, color: RideFlowColors.softBlueTint),
-        child: Icon(icon, color: RideFlowColors.royalBlue),
+    return Semantics(
+      label: semanticsLabel,
+      button: true,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 48,
+          height: 48,
+          decoration: const BoxDecoration(shape: BoxShape.circle, color: RideFlowColors.softBlueTint),
+          child: Icon(icon, color: RideFlowColors.royalBlue),
+        ),
       ),
     );
   }

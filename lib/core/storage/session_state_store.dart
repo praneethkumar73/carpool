@@ -15,6 +15,8 @@ class PersistedAppState {
   final String emailForOtp;
   final String otpSenderEmail;
   final bool emailOtpSent;
+  final bool quickLoginEnabled;
+  final UserProfile? quickLoginUser;
   final UserProfile currentUser;
   final String activePublisherId;
   final List<PublisherAccount> publishers;
@@ -40,6 +42,8 @@ class PersistedAppState {
     required this.emailForOtp,
     required this.otpSenderEmail,
     required this.emailOtpSent,
+    this.quickLoginEnabled = true,
+    this.quickLoginUser,
     required this.currentUser,
     required this.activePublisherId,
     required this.publishers,
@@ -83,6 +87,8 @@ class SessionStateStore {
         'emailForOtp': state.emailForOtp,
         'otpSenderEmail': state.otpSenderEmail,
         'emailOtpSent': state.emailOtpSent,
+        'quickLoginEnabled': state.quickLoginEnabled,
+        'quickLoginUser': state.quickLoginUser != null ? _userToJson(state.quickLoginUser!) : null,
         'currentUser': _userToJson(state.currentUser),
         'activePublisherId': state.activePublisherId,
         'publishers': state.publishers.map(_publisherToJson).toList(),
@@ -124,6 +130,10 @@ class SessionStateStore {
           emailForOtp: (map['emailForOtp'] ?? '').toString(),
           otpSenderEmail: (map['otpSenderEmail'] ?? 'reneu.ev@gmail.com').toString(),
           emailOtpSent: map['emailOtpSent'] == true,
+          quickLoginEnabled: map['quickLoginEnabled'] != false,
+          quickLoginUser: map['quickLoginUser'] is Map
+              ? _userFromJson(Map<String, dynamic>.from(map['quickLoginUser'] as Map))
+              : null,
           currentUser: map['currentUser'] is Map
               ? _userFromJson(Map<String, dynamic>.from(map['currentUser'] as Map))
               : const UserProfile(id: '', firstName: '', lastName: '', email: '', phone: '', city: ''),

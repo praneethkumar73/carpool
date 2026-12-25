@@ -126,7 +126,8 @@ class RfdbDatabase {
     );
   }
 
-  /// Immutably inserts or replaces an item in a table by its [idKey].
+  /// Immutably inserts or replaces an item in a table by its [idKey],
+  /// collapsing any pre-existing duplicate rows with the same [idKey] into a single row (SRC-022).
   static List<Map<String, dynamic>> upsertById(
     List<Map<String, dynamic>> list,
     String idKey,
@@ -137,8 +138,11 @@ class RfdbDatabase {
     var replaced = false;
     for (final item in list) {
       if (targetId != null && item[idKey] == targetId) {
-        next.add(Map<String, dynamic>.from(record));
-        replaced = true;
+        if (!replaced) {
+          next.add(Map<String, dynamic>.from(record));
+          replaced = true;
+        }
+        // Drop any additional duplicate rows sharing the same ID
       } else {
         next.add(Map<String, dynamic>.from(item));
       }
