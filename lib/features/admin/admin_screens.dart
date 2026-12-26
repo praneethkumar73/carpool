@@ -855,6 +855,7 @@ class _RulesAndAuditTabState extends State<_RulesAndAuditTab> {
   late double _gst;
   late double _baseRate;
   late double _surgeCap;
+  late int _maxAdvanceMonths;
 
   @override
   void initState() {
@@ -864,6 +865,7 @@ class _RulesAndAuditTabState extends State<_RulesAndAuditTab> {
     _gst = cfg.gstPercent;
     _baseRate = cfg.baseRatePerKmInr;
     _surgeCap = cfg.surgeCapMultiplier;
+    _maxAdvanceMonths = cfg.maxAdvanceBookingMonths;
   }
 
   @override
@@ -949,6 +951,20 @@ class _RulesAndAuditTabState extends State<_RulesAndAuditTab> {
                 ],
               ),
               Slider(value: _surgeCap, min: 1.0, max: 2.5, divisions: 15, onChanged: (v) => setState(() => _surgeCap = v)),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Max Advance Publish Window', style: TextStyle(fontWeight: FontWeight.w700)),
+                  Text('$_maxAdvanceMonths month${_maxAdvanceMonths == 1 ? '' : 's'}', style: const TextStyle(fontWeight: FontWeight.w800, color: RideFlowColors.royalBlue)),
+                ],
+              ),
+              Slider(
+                value: _maxAdvanceMonths.toDouble(),
+                min: 1,
+                max: 12,
+                divisions: 11,
+                onChanged: (v) => setState(() => _maxAdvanceMonths = v.round()),
+              ),
               const SizedBox(height: 8),
               RideFlowPrimaryButton(
                 text: 'Save Platform Rules & Log Audit',
@@ -960,6 +976,7 @@ class _RulesAndAuditTabState extends State<_RulesAndAuditTab> {
                       gstPercent: _gst,
                       baseRatePerKmInr: _baseRate,
                       surgeCapMultiplier: _surgeCap,
+                      maxAdvanceBookingMonths: _maxAdvanceMonths,
                     ),
                   );
                   ScaffoldMessenger.of(context).showSnackBar(

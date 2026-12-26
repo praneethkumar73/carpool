@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../core/data/indian_car_catalog.dart';
 import '../../core/models/rideflow_models.dart';
 import '../../core/state/rideflow_controller.dart';
@@ -175,11 +176,71 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   late bool _music;
   late bool _pets;
   bool _photoUploaded = false;
+  String? _pickedPhotoPath;
   bool _saving = false;
   String? _nameError;
   String? _emailError;
   String? _phoneError;
   String? _saveError;
+
+  static final ImagePicker _photoPicker = ImagePicker();
+
+  /// SRC-046: Opens a real Camera/Gallery picker and only marks photo uploaded when an image file is selected.
+  Future<void> _pickProfilePhoto() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: RideFlowColors.surface,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Update Profile Photo', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 10),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const CircleAvatar(
+                  backgroundColor: RideFlowColors.softBlueTint,
+                  child: Icon(Icons.camera_alt_outlined, color: RideFlowColors.royalBlue),
+                ),
+                title: const Text('Take Photo with Camera', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                onTap: () => Navigator.of(ctx).pop(ImageSource.camera),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const CircleAvatar(
+                  backgroundColor: RideFlowColors.emeraldTint,
+                  child: Icon(Icons.photo_library_outlined, color: RideFlowColors.emerald),
+                ),
+                title: const Text('Choose from Gallery', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                onTap: () => Navigator.of(ctx).pop(ImageSource.gallery),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+    try {
+      final XFile? picked = await _photoPicker.pickImage(source: source, imageQuality: 80, maxWidth: 800);
+      if (picked != null && picked.path.trim().isNotEmpty && mounted) {
+        setState(() {
+          _pickedPhotoPath = picked.path;
+          _photoUploaded = true;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not access Camera/Gallery. Please check permissions.')),
+        );
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -217,7 +278,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                         children: [
                           UserAvatarBadge(initials: u.initials, size: 82),
                           GestureDetector(
-                            onTap: () => setState(() => _photoUploaded = true),
+                            onTap: _pickProfilePhoto,
                             child: const CircleAvatar(
                               radius: 15,
                               backgroundColor: RideFlowColors.royalBlue,
@@ -346,9 +407,10 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                                 email: Validators.normalizeEmail(_emailCtrl.text),
                                 phone: Validators.normalizeIndianMobile(_phoneCtrl.text)!,
                                 city: _cityCtrl.text.trim(),
+                                photoUrl: _pickedPhotoPath ?? u.photoUrl,
                                 preferences: u.preferences.copyWith(music: _music, petsAllowed: _pets),
                               ));
-                              if (context.mounted) context.pop();
+                              if (context.mounted) safePopOrGo(context, fallback: '/profile');
                             } on DuplicateEmailException catch (e) {
                               if (!mounted) return;
                               setState(() {
@@ -664,6 +726,177 @@ class _VehicleManagementScreenState extends ConsumerState<VehicleManagementScree
     );
   }
 
+  /// REQ-OWNER-05: Allows Publishers to edit existing vehicle details (colour, model, capacity, compliance).
+  void _openEditVehicleModal(RideFlowController ctrl, Vehicle v) {
+    final makeCtrl = TextEditingController(text: v.make);
+    final modelCtrl = TextEditingController(text: v.model);
+    final colorCtrl = TextEditingController(text: v.color);
+    final plateCtrl = TextEditingController(text: v.licensePlate);
+    final rcCtrl = TextEditingController(text: v.rcNumber);
+    final insCtrl = TextEditingController(text: v.insuranceExpiry);
+    final pucCtrl = TextEditingController(text: v.pucExpiry);
+    int seats = v.totalPassengerSeats.clamp(1, 7);
+    String? modalErr;
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: RideFlowColors.surface,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => SafeArea(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(20, 18, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Edit Vehicle (${v.licensePlate})', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 4),
+                const Text(
+                  'Cosmetic changes (colour) keep approval intact; changing plate, model, capacity, or compliance docs queues Admin re-approval.',
+                  style: TextStyle(fontSize: 11, color: RideFlowColors.textSecondary),
+                ),
+                const SizedBox(height: 12),
+                RideFlowTextField(controller: makeCtrl, label: 'Make'),
+                const SizedBox(height: 8),
+                RideFlowTextField(controller: modelCtrl, label: 'Model'),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: RideFlowTextField(controller: colorCtrl, label: 'Colour')),
+                    const SizedBox(width: 8),
+                    Expanded(child: RideFlowTextField(controller: plateCtrl, label: 'License Plate')),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    const Expanded(child: Text('Passenger Capacity', style: TextStyle(fontWeight: FontWeight.w700))),
+                    IconButton(
+                      icon: const Icon(Icons.remove_circle_outline),
+                      onPressed: seats > 1 ? () => setModalState(() => seats--) : null,
+                    ),
+                    Text('$seats seats', style: const TextStyle(fontWeight: FontWeight.w800)),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle_outline),
+                      onPressed: seats < 7 ? () => setModalState(() => seats++) : null,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                RideFlowTextField(controller: rcCtrl, label: 'RC Number'),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: RideFlowTextField(controller: insCtrl, label: 'Insurance Expiry')),
+                    const SizedBox(width: 8),
+                    Expanded(child: RideFlowTextField(controller: pucCtrl, label: 'PUC Expiry')),
+                  ],
+                ),
+                if (modalErr != null) ...[
+                  const SizedBox(height: 8),
+                  Text(modalErr!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                ],
+                const SizedBox(height: 14),
+                RideFlowPrimaryButton(
+                  text: 'Save Vehicle Changes',
+                  style: RideFlowButtonStyle.royalBlue,
+                  onPressed: () {
+                    try {
+                      final updated = ctrl.editVehicleDetails(
+                        vehicleId: v.id,
+                        make: makeCtrl.text,
+                        model: modelCtrl.text,
+                        color: colorCtrl.text,
+                        licensePlate: plateCtrl.text,
+                        totalPassengerSeats: seats,
+                        rcNumber: rcCtrl.text,
+                        insuranceExpiry: insCtrl.text,
+                        pucExpiry: pucCtrl.text,
+                      );
+                      Navigator.of(ctx).pop();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('${updated.displayName} updated (${updated.approvalStatus.code}).')),
+                      );
+                    } catch (e) {
+                      setModalState(() => modalErr = e.toString().replaceFirst('Bad state: ', ''));
+                    }
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// REQ-OWNER-06: Lets Publishers configure which seats are enabled/blocked in the India RHD cabin layout.
+  void _openVehicleSeatLayoutModal(RideFlowController ctrl, Vehicle v) {
+    final fullLayout = defaultSeatLayout(totalPassengerSeats: v.totalPassengerSeats, bookedCount: 0);
+    final disabled = v.disabledSeatIds.map((e) => e.toUpperCase()).toSet();
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: RideFlowColors.surface,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final enabledIds = fullLayout
+              .where((s) => s.status != SeatStatus.driver && !disabled.contains(s.seatId.toUpperCase()))
+              .map((s) => s.seatId)
+              .toSet();
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Seat Layout • ${v.displayName}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 4),
+                  Text(
+                    'India RHD (Driver on right). Tap seats to toggle bookable (${enabledIds.length}/${v.totalPassengerSeats} enabled).',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 12, color: RideFlowColors.textSecondary),
+                  ),
+                  const SizedBox(height: 14),
+                  TopDownSeatSelector(
+                    seats: fullLayout,
+                    selectedSeatIds: enabledIds,
+                    onToggleSeat: (seatId) {
+                      final key = seatId.toUpperCase();
+                      setModalState(() {
+                        if (disabled.contains(key)) {
+                          disabled.remove(key);
+                        } else if (enabledIds.length > 1) {
+                          disabled.add(key);
+                        }
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  RideFlowPrimaryButton(
+                    text: 'Save Cabin Seat Map',
+                    style: RideFlowButtonStyle.royalBlue,
+                    onPressed: () {
+                      ctrl.updateVehicleSeatLayout(v.id, disabled.toList());
+                      Navigator.of(ctx).pop();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Saved seat map for ${v.displayName} (${enabledIds.length} bookable seats).')),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   void _openResubmitVehicleModal(RideFlowController ctrl, Vehicle v) {
     final rcCtrl = TextEditingController(text: v.rcNumber);
     final insCtrl = TextEditingController(text: v.insuranceExpiry);
@@ -820,6 +1053,26 @@ class _VehicleManagementScreenState extends ConsumerState<VehicleManagementScree
                             const SizedBox(height: 6),
                             Text('Admin Rejection: ${v.rejectionReason}', style: const TextStyle(fontSize: 11, color: RideFlowColors.dangerRed, fontWeight: FontWeight.w600)),
                           ],
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: RideFlowOutlinedButton(
+                                  text: 'Edit Details',
+                                  icon: Icons.edit_outlined,
+                                  onPressed: () => _openEditVehicleModal(ctrl, v),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: RideFlowOutlinedButton(
+                                  text: 'Seat Map',
+                                  icon: Icons.event_seat_outlined,
+                                  onPressed: () => _openVehicleSeatLayoutModal(ctrl, v),
+                                ),
+                              ),
+                            ],
+                          ),
                           if (v.approvalStatus == VehicleApprovalStatus.rejected) ...[
                             const SizedBox(height: 10),
                             RideFlowPrimaryButton(

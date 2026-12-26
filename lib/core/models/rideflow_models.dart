@@ -453,6 +453,7 @@ class Vehicle {
   final String pucExpiry;
   final bool isDefault;
   final List<String> amenities;
+  final List<String> disabledSeatIds;
 
   const Vehicle({
     required this.id,
@@ -472,12 +473,20 @@ class Vehicle {
     this.pucExpiry = '2027-02-28',
     this.isDefault = false,
     this.amenities = const ['AC', 'USB-C', 'Trunk Space'],
+    this.disabledSeatIds = const [],
   });
 
   bool get isVerified => approvalStatus == VehicleApprovalStatus.approved;
   String get displayName => '$make $model';
 
   Vehicle copyWith({
+    String? make,
+    String? model,
+    int? year,
+    String? color,
+    String? licensePlate,
+    CarType? carType,
+    int? totalPassengerSeats,
     bool? isDefault,
     VehicleApprovalStatus? approvalStatus,
     String? rejectionReason,
@@ -485,17 +494,19 @@ class Vehicle {
     String? rcNumber,
     String? insuranceExpiry,
     String? pucExpiry,
+    List<String>? amenities,
+    List<String>? disabledSeatIds,
   }) =>
       Vehicle(
         id: id,
         ownerId: ownerId,
-        make: make,
-        model: model,
-        year: year,
-        color: color,
-        licensePlate: licensePlate,
-        carType: carType,
-        totalPassengerSeats: totalPassengerSeats,
+        make: make ?? this.make,
+        model: model ?? this.model,
+        year: year ?? this.year,
+        color: color ?? this.color,
+        licensePlate: licensePlate ?? this.licensePlate,
+        carType: carType ?? this.carType,
+        totalPassengerSeats: totalPassengerSeats ?? this.totalPassengerSeats,
         luggageCapacity: luggageCapacity,
         approvalStatus: approvalStatus ?? this.approvalStatus,
         rejectionReason: clearRejection ? null : (rejectionReason ?? this.rejectionReason),
@@ -503,7 +514,8 @@ class Vehicle {
         insuranceExpiry: insuranceExpiry ?? this.insuranceExpiry,
         pucExpiry: pucExpiry ?? this.pucExpiry,
         isDefault: isDefault ?? this.isDefault,
-        amenities: amenities,
+        amenities: amenities ?? this.amenities,
+        disabledSeatIds: disabledSeatIds ?? this.disabledSeatIds,
       );
 }
 
@@ -525,13 +537,15 @@ class SeatSlot {
   });
 }
 
+/// India Right-Hand-Drive seat layout (SRC-032 / QA-DEC-20261225-SEAT-RIGHT-001):
+/// Driver (`D1`) sits on the RIGHT (`row: 0, column: 2`), Front Left Passenger (`P1`) sits on the LEFT (`row: 0, column: 0`).
 List<SeatSlot> defaultSeatLayout({int totalPassengerSeats = 4, int bookedCount = 1}) {
   final slots = <SeatSlot>[
-    const SeatSlot(seatId: 'D1', label: 'Driver', row: 0, column: 0, status: SeatStatus.driver),
+    const SeatSlot(seatId: 'D1', label: 'Driver', row: 0, column: 2, status: SeatStatus.driver),
   ];
   final count = totalPassengerSeats < 0 ? 0 : totalPassengerSeats;
   const presetCoords = [
-    ('P1', 'Front Left', 0, 2),
+    ('P1', 'Front Left', 0, 0),
     ('P2', 'Row 2 Left', 1, 0),
     ('P3', 'Row 2 Center', 1, 1),
     ('P4', 'Row 2 Right', 1, 2),
@@ -637,15 +651,18 @@ class Ride {
   Ride copyWith({
     String? assignedDriverId,
     UserProfile? driver,
+    Vehicle? vehicle,
     String? driverRejectionReason,
     bool clearRejection = false,
     DriverTripPhase? driverPhase,
     String? departureDate,
     String? departureTime,
     double? pricePerSeat,
+    int? totalSeats,
     int? availableSeats,
     List<SeatSlot>? seats,
     BookingMode? bookingMode,
+    String? tripNote,
     RideStatus? status,
   }) {
     return Ride(
@@ -655,7 +672,7 @@ class Ride {
       driverRejectionReason: clearRejection ? null : (driverRejectionReason ?? this.driverRejectionReason),
       driverPhase: driverPhase ?? this.driverPhase,
       driver: driver ?? this.driver,
-      vehicle: vehicle,
+      vehicle: vehicle ?? this.vehicle,
       origin: origin,
       destination: destination,
       intermediateStops: intermediateStops,
@@ -665,13 +682,13 @@ class Ride {
       durationText: durationText,
       distanceKm: distanceKm,
       pricePerSeat: pricePerSeat ?? this.pricePerSeat,
-      totalSeats: totalSeats,
+      totalSeats: totalSeats ?? this.totalSeats,
       availableSeats: availableSeats ?? this.availableSeats,
       seats: seats ?? this.seats,
       bookingMode: bookingMode ?? this.bookingMode,
       luggageSize: luggageSize,
       preferences: preferences,
-      tripNote: tripNote,
+      tripNote: tripNote ?? this.tripNote,
       status: status ?? this.status,
       coTravelers: coTravelers,
       isRecurring: isRecurring,
@@ -758,7 +775,9 @@ class SearchQuery {
 
   SearchQuery copyWith({
     LocationPoint? origin,
+    bool clearOrigin = false,
     LocationPoint? destination,
+    bool clearDestination = false,
     String? date,
     TimePreference? timePreference,
     bool clearTimePreference = false,
@@ -769,8 +788,8 @@ class SearchQuery {
     SearchFilter? filter,
   }) {
     return SearchQuery(
-      origin: origin ?? this.origin,
-      destination: destination ?? this.destination,
+      origin: clearOrigin ? null : (origin ?? this.origin),
+      destination: clearDestination ? null : (destination ?? this.destination),
       date: date ?? this.date,
       timePreference: clearTimePreference ? null : (timePreference ?? this.timePreference),
       passengerCount: passengerCount ?? this.passengerCount,
@@ -797,6 +816,7 @@ class PublishRideDraft {
   final TravelPreferences preferences;
   final BookingMode bookingMode;
   final String tripNote;
+  final List<String> disabledSeatIds;
 
   const PublishRideDraft({
     this.origin = const LocationPoint(
@@ -814,7 +834,7 @@ class PublishRideDraft {
       latitude: 18.5308,
       longitude: 73.8475,
     ),
-    this.date = 'Dec 22, 2026',
+    this.date = '',
     this.departureTime = '08:30 AM',
     this.isRecurring = false,
     this.returnTripAvailable = false,
@@ -825,6 +845,7 @@ class PublishRideDraft {
     this.preferences = const TravelPreferences(),
     this.bookingMode = BookingMode.instant,
     this.tripNote = '',
+    this.disabledSeatIds = const [],
   });
 
   PublishRideDraft copyWith({
@@ -842,6 +863,7 @@ class PublishRideDraft {
     TravelPreferences? preferences,
     BookingMode? bookingMode,
     String? tripNote,
+    List<String>? disabledSeatIds,
   }) {
     return PublishRideDraft(
       origin: origin ?? this.origin,
@@ -858,6 +880,7 @@ class PublishRideDraft {
       preferences: preferences ?? this.preferences,
       bookingMode: bookingMode ?? this.bookingMode,
       tripNote: tripNote ?? this.tripNote,
+      disabledSeatIds: disabledSeatIds ?? this.disabledSeatIds,
     );
   }
 }
@@ -1327,6 +1350,8 @@ class PlatformConfig {
   final double surgeCapMultiplier;
   final int fullRefundLeadHours;
   final int partialRefundLeadHours;
+  /// Organiser-configurable advance booking horizon in calendar months (default 3; QA-DEC-20261225-HORIZON-001).
+  final int maxAdvanceBookingMonths;
 
   const PlatformConfig({
     this.platformCommissionPercent = 10.0,
@@ -1335,6 +1360,7 @@ class PlatformConfig {
     this.surgeCapMultiplier = 1.5,
     this.fullRefundLeadHours = 24,
     this.partialRefundLeadHours = 4,
+    this.maxAdvanceBookingMonths = 3,
   });
 
   PlatformConfig copyWith({
@@ -1342,6 +1368,7 @@ class PlatformConfig {
     double? gstPercent,
     double? baseRatePerKmInr,
     double? surgeCapMultiplier,
+    int? maxAdvanceBookingMonths,
   }) =>
       PlatformConfig(
         platformCommissionPercent: platformCommissionPercent ?? this.platformCommissionPercent,
@@ -1350,6 +1377,7 @@ class PlatformConfig {
         surgeCapMultiplier: surgeCapMultiplier ?? this.surgeCapMultiplier,
         fullRefundLeadHours: fullRefundLeadHours,
         partialRefundLeadHours: partialRefundLeadHours,
+        maxAdvanceBookingMonths: (maxAdvanceBookingMonths ?? this.maxAdvanceBookingMonths).clamp(1, 36),
       );
 }
 

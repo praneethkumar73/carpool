@@ -1569,7 +1569,7 @@ class PhoneEmailVerificationScreen extends ConsumerWidget {
       body: Column(
         children: [
           Expanded(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(20),
               child: Column(
                 children: [

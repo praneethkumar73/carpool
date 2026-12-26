@@ -75,6 +75,16 @@ void main() {
     expect(ctrl.emergencyContacts, isEmpty);
 
     // 1. Publisher creates Fleet Account (generates PUB-1001)
+    ctrl.isAuthenticated = true;
+    ctrl.currentUser = const UserProfile(
+      id: 'u_clean_1',
+      firstName: 'Praneeth',
+      lastName: 'Kumar',
+      email: 'praneeth@rideflow.in',
+      phone: '+919876500001',
+      city: 'Hyderabad',
+      role: UserRole.publisher,
+    );
     ctrl.activeRole = UserRole.publisher;
     final pub = ctrl.createPublisherAccount(
       companyName: 'Sunrise Mobility',
@@ -131,6 +141,7 @@ void main() {
     expect(ctrl.filteredRides.any((r) => r.id == ride.id), isTrue);
 
     // 5. Passenger books ride -> pays -> Driver verifies 4-digit Boarding OTP -> checked_in
+    ctrl.activeRole = UserRole.passenger;
     final bk = await ctrl.createBooking(rideId: ride.id, seatIds: ['P1'], pickupNote: 'Hitec City', messageToDriver: 'On time');
     expect(ctrl.verifyPassengerBoardingOtp(bk.id, '0000'), isFalse);
     expect(ctrl.verifyPassengerBoardingOtp(bk.id, bk.boardingOtp), isTrue);
@@ -151,7 +162,17 @@ void main() {
   });
 
   test('Strict Publisher-ID driver isolation: drivers are visible and assignable ONLY by their registered Publisher', () async {
-    final ctrl = RideFlowController();
+    final ctrl = RideFlowController(autoLoadSession: false);
+    ctrl.isAuthenticated = true;
+    ctrl.currentUser = const UserProfile(
+      id: 'u_iso_1',
+      firstName: 'Owner',
+      lastName: 'One',
+      email: 'owner1@rideflow.in',
+      phone: '+919876500011',
+      city: 'Mumbai',
+      role: UserRole.publisher,
+    );
     ctrl.activeRole = UserRole.publisher;
     final pub1 = ctrl.createPublisherAccount(companyName: 'Fleet One', ownerName: 'Owner 1', city: 'Mumbai', phone: '+91 90001');
     final pub2 = ctrl.createPublisherAccount(companyName: 'Fleet Two', ownerName: 'Owner 2', city: 'Bengaluru', phone: '+91 90002');
@@ -260,7 +281,17 @@ void main() {
   });
 
   test('Publisher-added driver requires Admin approval and is assignable ONLY by the adding Publisher', () async {
-    final ctrl = RideFlowController();
+    final ctrl = RideFlowController(autoLoadSession: false);
+    ctrl.isAuthenticated = true;
+    ctrl.currentUser = const UserProfile(
+      id: 'u_pubadd_1',
+      firstName: 'Owner',
+      lastName: 'A',
+      email: 'ownera@rideflow.in',
+      phone: '+919876500021',
+      city: 'Mumbai',
+      role: UserRole.publisher,
+    );
     ctrl.activeRole = UserRole.publisher;
     final pub1 = ctrl.createPublisherAccount(companyName: 'Fleet A', ownerName: 'Owner A', city: 'Mumbai', phone: '+91 91111');
     final pub2 = ctrl.createPublisherAccount(companyName: 'Fleet B', ownerName: 'Owner B', city: 'Pune', phone: '+91 92222');

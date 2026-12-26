@@ -796,41 +796,58 @@ class DriverDashboardScreen extends ConsumerWidget {
                       ),
                     ],
                     const SizedBox(height: 12),
-                    if (needsReassign)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: RideFlowPrimaryButton(
-                          text: myRide.assignedDriverId.isEmpty ? 'Assign Approved Driver' : 'Assign Backup Approved Driver',
-                          icon: Icons.swap_horiz_rounded,
-                          style: RideFlowButtonStyle.royalBlue,
-                          onPressed: () => _openReassignDialog(context, ctrl, myRide),
+                    if (myRide.status == RideStatus.cancelled)
+                      RideFlowPrimaryButton(
+                        text: 'Republish as New Ride',
+                        icon: Icons.replay_rounded,
+                        style: RideFlowButtonStyle.royalBlue,
+                        onPressed: () {
+                          ctrl.prepareRepublishFromCancelledRide(myRide.id);
+                          context.push('/publish/step2');
+                        },
+                      )
+                    else if (myRide.status == RideStatus.completed)
+                      const Text(
+                        'Trip completed — locked for audit & payout settlement.',
+                        style: TextStyle(fontSize: 11, color: RideFlowColors.textSecondary, fontWeight: FontWeight.w600),
+                      )
+                    else ...[
+                      if (needsReassign)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: RideFlowPrimaryButton(
+                            text: myRide.assignedDriverId.isEmpty ? 'Assign Approved Driver' : 'Assign Backup Approved Driver',
+                            icon: Icons.swap_horiz_rounded,
+                            style: RideFlowButtonStyle.royalBlue,
+                            onPressed: () => _openReassignDialog(context, ctrl, myRide),
+                          ),
                         ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: RideFlowOutlinedButton(
+                              text: 'Live Map',
+                              onPressed: () => context.push('/driver/active-trip/${myRide.id}'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: RideFlowOutlinedButton(
+                              text: 'Edit',
+                              onPressed: () => context.push('/driver/edit-ride/${myRide.id}'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: RideFlowOutlinedButton(
+                              text: 'Cancel',
+                              textColor: RideFlowColors.dangerRed,
+                              onPressed: () => context.push('/driver/cancel-ride/${myRide.id}'),
+                            ),
+                          ),
+                        ],
                       ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: RideFlowOutlinedButton(
-                            text: 'Live Map',
-                            onPressed: () => context.push('/driver/active-trip/${myRide.id}'),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: RideFlowOutlinedButton(
-                            text: 'Edit',
-                            onPressed: () => context.push('/driver/edit-ride/${myRide.id}'),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: RideFlowOutlinedButton(
-                            text: 'Cancel',
-                            textColor: RideFlowColors.dangerRed,
-                            onPressed: () => context.push('/driver/cancel-ride/${myRide.id}'),
-                          ),
-                        ),
-                      ],
-                    ),
+                    ],
                   ],
                 ),
               ),
@@ -1178,6 +1195,8 @@ class _EditRideDetailsScreenState extends ConsumerState<EditRideDetailsScreen> {
   late final TextEditingController _timeCtrl;
   late final TextEditingController _priceCtrl;
   late bool _instant;
+  late int _offeredSeats;
+  String? _priceError;
 
   @override
   void initState() {
@@ -1185,14 +1204,33 @@ class _EditRideDetailsScreenState extends ConsumerState<EditRideDetailsScreen> {
     final r = ref.read(rideFlowProvider).getRideById(widget.rideId);
     _dateCtrl = TextEditingController(text: r.departureDate);
     _timeCtrl = TextEditingController(text: r.departureTime);
-    _priceCtrl = TextEditingController(text: r.pricePerSeat.round().toString());
+    // SRC-033: Preserve exact decimal fares (do not silently round ₹550.50 -> 551!)
+    _priceCtrl = TextEditingController(
+      text: r.pricePerSeat == r.pricePerSeat.roundToDouble()
+          ? r.pricePerSeat.round().toString()
+          : r.pricePerSeat.toStringAsFixed(2),
+    );
     _instant = r.bookingMode == BookingMode.instant;
+    _offeredSeats = r.totalSeats;
+  }
+
+  @override
+  void dispose() {
+    _dateCtrl.dispose();
+    _timeCtrl.dispose();
+    _priceCtrl.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final ctrl = ref.watch(rideFlowProvider);
     final ride = ctrl.getRideById(widget.rideId);
+    final isTerminal = ride.status == RideStatus.cancelled || ride.status == RideStatus.completed;
+    final bookedCount = ride.seats.where((s) => s.status == SeatStatus.booked).length;
+    final maxVehicleSeats = ride.vehicle.totalPassengerSeats.clamp(1, 7);
+    final minAllowedSeats = bookedCount < 1 ? 1 : bookedCount;
+    final displayOfferedSeats = _offeredSeats.clamp(minAllowedSeats, maxVehicleSeats);
 
     return Scaffold(
       backgroundColor: RideFlowColors.surface,
@@ -1203,19 +1241,85 @@ class _EditRideDetailsScreenState extends ConsumerState<EditRideDetailsScreen> {
             child: ListView(
               padding: const EdgeInsets.all(20),
               children: [
+                if (isTerminal)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 14),
+                    child: RideFlowCard(
+                      color: RideFlowColors.dangerRedTint,
+                      borderColor: RideFlowColors.dangerRed,
+                      child: Text(
+                        'This ride is ${ride.status.code} and cannot be edited. Republish it as a new ride from the Publisher Hub.',
+                        style: const TextStyle(fontSize: 12, color: RideFlowColors.dangerRed, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
                 RideFlowTextField(controller: _dateCtrl, label: 'Date', leadingIcon: Icons.calendar_today),
                 const SizedBox(height: 14),
                 RideFlowTextField(controller: _timeCtrl, label: 'Departure Time', leadingIcon: Icons.schedule),
                 const SizedBox(height: 14),
-                RideFlowTextField(controller: _priceCtrl, label: 'Price per Seat (₹)', leadingIcon: Icons.currency_rupee, keyboardType: TextInputType.number),
+                RideFlowTextField(
+                  controller: _priceCtrl,
+                  label: 'Price per Seat (₹)',
+                  leadingIcon: Icons.currency_rupee,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (_) {
+                    if (_priceError != null) setState(() => _priceError = null);
+                  },
+                ),
+                if (_priceError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(_priceError!, style: const TextStyle(color: RideFlowColors.dangerRed, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ),
                 const SizedBox(height: 14),
+                // REQ-OWNER-11: Editable offered seats (bounded by bookedCount..vehicleCapacity)
+                RideFlowCard(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Offered Seats', style: TextStyle(fontWeight: FontWeight.w700)),
+                            Text(
+                              'Booked: $bookedCount • Max vehicle seats: $maxVehicleSeats',
+                              style: const TextStyle(fontSize: 12, color: RideFlowColors.textSecondary),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Decrease seats',
+                        icon: const Icon(Icons.remove_circle_outline),
+                        onPressed: (!isTerminal && displayOfferedSeats > minAllowedSeats)
+                            ? () => setState(() => _offeredSeats = displayOfferedSeats - 1)
+                            : null,
+                      ),
+                      Text('$displayOfferedSeats', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                      IconButton(
+                        tooltip: 'Increase seats',
+                        icon: const Icon(Icons.add_circle_outline),
+                        onPressed: (!isTerminal && displayOfferedSeats < maxVehicleSeats)
+                            ? () => setState(() => _offeredSeats = displayOfferedSeats + 1)
+                            : null,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                // SRC-034: Clear accurate label & dynamic subtitle matching the actual toggle state
                 RideFlowCard(
                   child: SwitchListTile(
                     value: _instant,
-                    onChanged: (v) => setState(() => _instant = v),
+                    onChanged: isTerminal ? null : (v) => setState(() => _instant = v),
                     contentPadding: EdgeInsets.zero,
-                    title: Text('Available Seats (${ride.availableSeats})', style: const TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Instant Confirmation enabled', style: TextStyle(fontSize: 12)),
+                    title: const Text('Instant Confirmation', style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text(
+                      _instant
+                          ? 'Instant confirmation enabled — bookings auto-confirm on payment'
+                          : 'Manual approval required (disabled)',
+                      style: const TextStyle(fontSize: 12),
+                    ),
                   ),
                 ),
               ],
@@ -1228,22 +1332,30 @@ class _EditRideDetailsScreenState extends ConsumerState<EditRideDetailsScreen> {
               child: RideFlowPrimaryButton(
                 text: 'Save',
                 style: RideFlowButtonStyle.deepNavy,
-                onPressed: () {
-                  try {
-                    ctrl.updateRide(ride.copyWith(
-                      departureDate: _dateCtrl.text.trim(),
-                      departureTime: _timeCtrl.text.trim(),
-                      pricePerSeat: double.tryParse(_priceCtrl.text) ?? ride.pricePerSeat,
-                      bookingMode: _instant ? BookingMode.instant : BookingMode.manual,
-                    ));
-                    context.pop();
-                  } catch (e) {
-                    final msg = e.toString().replaceFirst('Bad state: ', '');
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(msg), backgroundColor: RideFlowColors.dangerRed),
-                    );
-                  }
-                },
+                onPressed: isTerminal
+                    ? null
+                    : () {
+                        final parsedPrice = double.tryParse(_priceCtrl.text.trim());
+                        if (parsedPrice == null || !parsedPrice.isFinite || parsedPrice <= 0) {
+                          setState(() => _priceError = 'Please enter a valid positive fare per seat in ₹.');
+                          return;
+                        }
+                        try {
+                          ctrl.updateRide(ride.copyWith(
+                            departureDate: _dateCtrl.text.trim(),
+                            departureTime: _timeCtrl.text.trim(),
+                            pricePerSeat: parsedPrice,
+                            totalSeats: displayOfferedSeats,
+                            bookingMode: _instant ? BookingMode.instant : BookingMode.manual,
+                          ));
+                          safePopOrGo(context, fallback: '/driver-dashboard');
+                        } catch (e) {
+                          final msg = e.toString().replaceFirst('Bad state: ', '');
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(msg), backgroundColor: RideFlowColors.dangerRed),
+                          );
+                        }
+                      },
               ),
             ),
           ),
@@ -1359,7 +1471,7 @@ class ActiveTripMapScreen extends ConsumerWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   child: Row(
                     children: [
-                      GestureDetector(onTap: () => context.pop(), child: const Icon(Icons.arrow_back_ios_new_rounded, size: 18)),
+                      GestureDetector(onTap: () => safePopOrGo(context), child: const Icon(Icons.arrow_back_ios_new_rounded, size: 18)),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -1470,18 +1582,43 @@ class ActiveTripMapScreen extends ConsumerWidget {
                       ],
                     ),
                     const SizedBox(height: 14),
-                    RideFlowPrimaryButton(
-                      text: isPassenger ? 'Safe Arrival • Rate Driver & Trip' : 'Arrive & Complete Trip',
-                      style: RideFlowButtonStyle.deepNavy,
-                      onPressed: () {
-                        if (isPassenger) {
-                          context.push('/write-review');
-                        } else {
-                          ctrl.completeRide(ride.id);
-                          context.push('/trip-completed');
-                        }
-                      },
-                    ),
+                    // SRC-030 & SRC-010: Only allow completing an actively started (`ongoing`) trip with an assigned driver!
+                    Builder(builder: (_) {
+                      final canCompleteTrip = ride.assignedDriverId.trim().isNotEmpty &&
+                          ride.status == RideStatus.ongoing &&
+                          ride.driverPhase == DriverTripPhase.tripStarted;
+                      if (isPassenger) {
+                        final canReview = ride.assignedDriverId.trim().isNotEmpty;
+                        return RideFlowPrimaryButton(
+                          text: canReview ? 'Safe Arrival • Rate Driver & Trip' : 'Driver Not Assigned Yet',
+                          style: RideFlowButtonStyle.deepNavy,
+                          onPressed: canReview ? () => context.push('/write-review') : null,
+                        );
+                      }
+                      return RideFlowPrimaryButton(
+                        text: canCompleteTrip
+                            ? 'Arrive & Complete Trip'
+                            : (ride.assignedDriverId.trim().isEmpty
+                                ? 'Assign Driver & Start Trip First'
+                                : 'Start Trip Before Completing'),
+                        style: RideFlowButtonStyle.deepNavy,
+                        onPressed: canCompleteTrip
+                            ? () {
+                                final ok = ctrl.completeRide(ride.id);
+                                if (ok) {
+                                  context.push('/trip-completed');
+                                } else {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Trip cannot be completed until an eligible driver has started it.'),
+                                      backgroundColor: RideFlowColors.dangerRed,
+                                    ),
+                                  );
+                                }
+                              }
+                            : null,
+                      );
+                    }),
                   ],
                 ),
               ),

@@ -367,15 +367,30 @@ class RideDetailsScreen extends ConsumerWidget {
               ),
               const SizedBox(width: 12),
               SizedBox(
-                width: 155,
-                child: RideFlowPrimaryButton(
-                  text: 'Select Seat',
-                  style: RideFlowButtonStyle.royalBlue,
-                  onPressed: () {
-                    ctrl.resetSelectedSeatsForRide(ride);
-                    context.push('/seat-selection/${ride.id}');
-                  },
-                ),
+                width: 175,
+                child: ctrl.activeRole == UserRole.publisher
+                    ? RideFlowPrimaryButton(
+                        text: 'Switch to Passenger',
+                        style: RideFlowButtonStyle.deepNavy,
+                        onPressed: () async {
+                          await ctrl.switchRole(UserRole.passenger);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Switched to Passenger role — you can now select seats & book.')),
+                            );
+                          }
+                        },
+                      )
+                    : RideFlowPrimaryButton(
+                        text: 'Select Seat',
+                        style: RideFlowButtonStyle.royalBlue,
+                        onPressed: (ride.status == RideStatus.published || ride.status == RideStatus.ongoing) && ride.availableSeats > 0
+                            ? () {
+                                ctrl.resetSelectedSeatsForRide(ride);
+                                context.push('/seat-selection/${ride.id}');
+                              }
+                            : null,
+                      ),
               ),
             ],
           ),
@@ -765,11 +780,24 @@ class VehicleDetailsScreen extends ConsumerWidget {
             top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
-              child: RideFlowPrimaryButton(
-                text: 'Book Space',
-                style: RideFlowButtonStyle.deepNavy,
-                onPressed: () => context.push('/seat-selection/${ride.id}'),
-              ),
+              child: Builder(builder: (context) {
+                final ctrl = ref.read(rideFlowProvider);
+                if (ctrl.activeRole == UserRole.publisher) {
+                  return RideFlowPrimaryButton(
+                    text: 'Switch to Passenger to Book',
+                    style: RideFlowButtonStyle.deepNavy,
+                    onPressed: () async {
+                      await ctrl.switchRole(UserRole.passenger);
+                      if (context.mounted) context.push('/seat-selection/${ride.id}');
+                    },
+                  );
+                }
+                return RideFlowPrimaryButton(
+                  text: 'Book Space',
+                  style: RideFlowButtonStyle.deepNavy,
+                  onPressed: () => context.push('/seat-selection/${ride.id}'),
+                );
+              }),
             ),
           ),
         ],
@@ -808,7 +836,8 @@ class SeatSelectionScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final ctrl = ref.watch(rideFlowProvider);
     final ride = ctrl.getRideById(rideId);
-    final selected = ctrl.selectedSeatIds;
+    final isPublisher = ctrl.activeRole == UserRole.publisher;
+    final selected = isPublisher ? const <String>{} : ctrl.selectedSeatIds;
     final fare = FareCalculator.calculate(pricePerSeat: ride.pricePerSeat, seatCount: selected.isEmpty ? 1 : selected.length);
 
     return Scaffold(
@@ -821,6 +850,37 @@ class SeatSelectionScreen extends ConsumerWidget {
               padding: const EdgeInsets.all(20),
               child: Column(
                 children: [
+                  if (isPublisher)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: RideFlowCard(
+                        color: RideFlowColors.amberTint,
+                        borderColor: RideFlowColors.amber,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Publisher Role Cannot Book Seats',
+                              style: TextStyle(fontWeight: FontWeight.w800, color: RideFlowColors.deepNavy),
+                            ),
+                            const SizedBox(height: 4),
+                            const Text(
+                              'You are currently signed in under the Publisher workspace. Switch to Passenger role to select seats and complete a booking.',
+                              style: TextStyle(fontSize: 12, color: RideFlowColors.textSecondary),
+                            ),
+                            const SizedBox(height: 10),
+                            RideFlowPrimaryButton(
+                              text: 'Switch to Passenger Role',
+                              style: RideFlowButtonStyle.royalBlue,
+                              onPressed: () async {
+                                await ctrl.switchRole(UserRole.passenger);
+                                ctrl.resetSelectedSeatsForRide(ride);
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   const Wrap(
                     alignment: WrapAlignment.center,
                     spacing: 14,
@@ -835,7 +895,7 @@ class SeatSelectionScreen extends ConsumerWidget {
                   TopDownSeatSelector(
                     seats: ride.seats,
                     selectedSeatIds: selected,
-                    onToggleSeat: ctrl.toggleSeat,
+                    onToggleSeat: isPublisher ? (_) {} : ctrl.toggleSeat,
                   ),
                   const SizedBox(height: 16),
                   RideFlowCard(
@@ -859,13 +919,13 @@ class SeatSelectionScreen extends ConsumerWidget {
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
               child: Row(
                 children: [
-                  Expanded(child: RideFlowOutlinedButton(text: 'Cancel', onPressed: () => context.pop())),
+                  Expanded(child: RideFlowOutlinedButton(text: 'Cancel', onPressed: () => safePopOrGo(context))),
                   const SizedBox(width: 12),
                   Expanded(
                     child: RideFlowPrimaryButton(
-                      text: 'Save',
+                      text: isPublisher ? 'Booking Blocked' : 'Save',
                       style: RideFlowButtonStyle.royalBlue,
-                      onPressed: selected.isEmpty
+                      onPressed: (isPublisher || selected.isEmpty)
                           ? null
                           : () => context.push('/booking-request/${ride.id}/${selected.join(',')}'),
                     ),

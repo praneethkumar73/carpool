@@ -11,7 +11,17 @@ RideFlowController _createControllerWithApprovedVehicle({
   KycDocumentOcrService? ocrService,
   bool addApprovedDriver = false,
 }) {
-  final ctrl = RideFlowController(kycOcrService: ocrService);
+  final ctrl = RideFlowController(kycOcrService: ocrService, autoLoadSession: false);
+  ctrl.isAuthenticated = true;
+  ctrl.currentUser = const UserProfile(
+    id: 'u_qa_pub_1',
+    firstName: 'Prem',
+    lastName: 'Kumar',
+    email: 'prem@rideflow.in',
+    phone: '+919876543210',
+    city: 'Hyderabad',
+    role: UserRole.publisher,
+  );
   ctrl.activeRole = UserRole.publisher;
   ctrl.createPublisherAccount(
     companyName: 'Deccan Fleet',
@@ -66,6 +76,7 @@ void main() {
       expect(ride.assignedDriverId, isEmpty);
       expect(ctrl.filteredRides.any((r) => r.id == ride.id), isTrue);
 
+      ctrl.activeRole = UserRole.passenger;
       final booking = await ctrl.createBooking(
         rideId: ride.id,
         seatIds: ['P1'],
@@ -106,21 +117,21 @@ void main() {
       final ctrl = _createControllerWithApprovedVehicle();
 
       // Low short-hop fare (₹80)
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 20, 2026', departureTime: '08:00 AM', pricePerSeat: 80));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 10, 2027', departureTime: '08:00 AM', pricePerSeat: 80));
       final lowRide = await ctrl.publishRide();
       expect(lowRide.pricePerSeat, 80);
       expect(ctrl.filteredRides.any((r) => r.id == lowRide.id), isTrue);
 
       // High long-distance fare (₹4,500) on a non-conflicting schedule
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 21, 2026', departureTime: '08:00 AM', pricePerSeat: 4500));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 11, 2027', departureTime: '08:00 AM', pricePerSeat: 4500));
       final highRide = await ctrl.publishRide();
       expect(highRide.pricePerSeat, 4500);
       expect(ctrl.filteredRides.any((r) => r.id == highRide.id), isTrue);
 
       // Zero or negative fare is still rejected
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 22, 2026', pricePerSeat: 0));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 12, 2027', pricePerSeat: 0));
       await expectLater(() => ctrl.publishRide(), throwsA(isA<InputValidationException>()));
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 22, 2026', pricePerSeat: -50));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 12, 2027', pricePerSeat: -50));
       await expectLater(() => ctrl.publishRide(), throwsA(isA<InputValidationException>()));
     });
   });
@@ -129,6 +140,7 @@ void main() {
     test('repeated sequential and concurrent processPayment calls create ONLY ONE ledger entry', () async {
       final ctrl = _createControllerWithApprovedVehicle();
       final ride = await ctrl.publishRide();
+      ctrl.activeRole = UserRole.passenger;
       final bk = await ctrl.createBooking(
         rideId: ride.id,
         seatIds: ['P1'],
@@ -158,6 +170,7 @@ void main() {
     test('rejects nonexistent seats, driver seat D1, empty seats, and duplicate seat bookings', () async {
       final ctrl = _createControllerWithApprovedVehicle();
       final ride = await ctrl.publishRide();
+      ctrl.activeRole = UserRole.passenger;
 
       // Nonexistent seats and driver seat must fail
       for (final badSeats in [

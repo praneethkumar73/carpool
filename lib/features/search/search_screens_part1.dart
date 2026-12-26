@@ -75,7 +75,7 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
             children: [
               Container(
                 width: double.infinity,
-                padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 10, 12, 42),
+                padding: EdgeInsets.fromLTRB(16, MediaQuery.of(context).padding.top + 10, 8, 42),
                 decoration: const BoxDecoration(
                   color: RideFlowColors.midnightNavy,
                   borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
@@ -85,10 +85,10 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
                     const Expanded(
                       child: Row(
                         children: [
-                          RideFlowLogoMark(size: 28),
-                          SizedBox(width: 8),
+                          RideFlowLogoMark(size: 24),
+                          SizedBox(width: 6),
                           Flexible(
-                            child: Text('RideFlow', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800)),
+                            child: Text('RideFlow', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.w800)),
                           ),
                         ],
                       ),
@@ -211,14 +211,15 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
                     color: RideFlowColors.softBlueTint,
                     borderColor: RideFlowColors.softBlueBorder,
                     onTap: () => context.push('/passenger-trips'),
-                    child: const SizedBox(
-                      height: 36,
-                      child: Row(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 36),
+                      child: const Row(
                         children: [
                           Icon(Icons.confirmation_number_outlined, color: RideFlowColors.royalBlue, size: 20),
                           SizedBox(width: 8),
                           Expanded(
                             child: Column(
+                              mainAxisSize: MainAxisSize.min,
                               mainAxisAlignment: MainAxisAlignment.center,
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -241,9 +242,10 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
                     ctrl.triggerSos();
                     context.push('/emergency');
                   },
-                  child: const SizedBox(
-                    height: 36,
-                    child: Row(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 36),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(Icons.sos_rounded, color: RideFlowColors.dangerRed, size: 22),
                         SizedBox(width: 4),
@@ -278,61 +280,66 @@ class _PassengerHomeScreenState extends ConsumerState<PassengerHomeScreen> {
             ),
             const SizedBox(height: 12),
             SizedBox(
-              height: 118,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                itemCount: ctrl.popularRoutes.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 12),
-                itemBuilder: (_, idx) {
-                  final route = ctrl.popularRoutes[idx];
-                  return SizedBox(
-                    width: 215,
-                    child: RideFlowCard(
-                      padding: const EdgeInsets.all(14),
-                      onTap: () {
-                        ctrl.selectPopularRoute(route);
-                        context.push('/search-results');
-                      },
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            '${route.origin.city} → ${route.destination.city}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                          ),
-                          Text(
-                            '${route.activeRidesCount} rides • ${route.estimatedDuration}',
-                            style: const TextStyle(fontSize: 12, color: RideFlowColors.textSecondary),
-                          ),
-                          Row(
-                            children: [
-                              const Expanded(
-                                child: Row(
-                                  children: [
-                                    CircleAvatar(radius: 4, backgroundColor: RideFlowColors.emerald),
-                                    SizedBox(width: 6),
-                                    Flexible(
-                                      child: Text('Daily rides', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: RideFlowColors.emerald, fontWeight: FontWeight.w600)),
-                                    ),
-                                  ],
+              height: 132,
+              child: MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.3,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  itemCount: ctrl.popularRoutes.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 12),
+                  itemBuilder: (_, idx) {
+                    final route = ctrl.popularRoutes[idx];
+                    return SizedBox(
+                      width: 215,
+                      child: RideFlowCard(
+                        padding: const EdgeInsets.all(14),
+                        onTap: () {
+                          ctrl.selectPopularRoute(route);
+                          context.push('/search-results');
+                        },
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '${route.origin.city} → ${route.destination.city}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              '${route.activeRidesCount} rides • ${route.estimatedDuration}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12, color: RideFlowColors.textSecondary),
+                            ),
+                            Row(
+                              children: [
+                                const Expanded(
+                                  child: Row(
+                                    children: [
+                                      CircleAvatar(radius: 4, backgroundColor: RideFlowColors.emerald),
+                                      SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text('Daily rides', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: RideFlowColors.emerald, fontWeight: FontWeight.w600)),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                InrFormatter.formatWhole(route.startingPrice),
-                                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: RideFlowColors.royalBlue),
-                              ),
-                            ],
-                          ),
-                        ],
+                                const SizedBox(width: 6),
+                                Text(
+                                  InrFormatter.formatWhole(route.startingPrice),
+                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: RideFlowColors.royalBlue),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             ),
           ],
@@ -573,264 +580,290 @@ class _SearchLocationsScreenState extends ConsumerState<SearchLocationsScreen> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-            child: RideFlowCard(
-              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-              borderColor: RideFlowColors.softBlueBorder,
-              child: Row(
-                children: [
-                  // Uber / Ola style connected origin -> destination track
-                  Column(
-                    children: [
-                      const Icon(Icons.radio_button_checked, color: RideFlowColors.emerald, size: 16),
-                      Container(width: 2, height: 34, color: RideFlowColors.border),
-                      const Icon(Icons.location_on, color: RideFlowColors.dangerRed, size: 18),
-                    ],
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
+          Expanded(
+            child: ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: RideFlowCard(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+                    borderColor: RideFlowColors.softBlueBorder,
+                    child: Row(
                       children: [
-                        Row(
+                        // Uber / Ola style connected origin -> destination track
+                        Column(
                           children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _originCtrl,
-                                focusNode: _originFocus,
-                                onTap: () {
-                                  setState(() {
-                                    _editingOrigin = true;
-                                    _activeQuery = _originCtrl.text;
-                                  });
-                                  ctrl.searchPlaces(_originCtrl.text);
-                                },
-                                onChanged: (v) => _onQueryChanged(v, true),
-                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                                decoration: InputDecoration(
-                                  hintText: 'Leaving from (e.g., BKC, Koramangala, HITEC...)',
-                                  hintStyle: const TextStyle(fontSize: 13, color: RideFlowColors.textMuted, fontWeight: FontWeight.w400),
-                                  border: InputBorder.none,
-                                  isDense: true,
-                                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                                  suffixIcon: _originCtrl.text.isNotEmpty
-                                      ? IconButton(
-                                          icon: const Icon(Icons.close, size: 16, color: RideFlowColors.textMuted),
-                                          onPressed: () {
-                                            _originCtrl.clear();
-                                            _onQueryChanged('', true);
-                                          },
-                                        )
-                                      : null,
-                                ),
-                              ),
-                            ),
+                            const Icon(Icons.radio_button_checked, color: RideFlowColors.emerald, size: 16),
+                            Container(width: 2, height: 34, color: RideFlowColors.border),
+                            const Icon(Icons.location_on, color: RideFlowColors.dangerRed, size: 18),
                           ],
                         ),
-                        const Divider(height: 1),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _destCtrl,
-                                focusNode: _destFocus,
-                                onTap: () {
-                                  setState(() {
-                                    _editingOrigin = false;
-                                    _activeQuery = _destCtrl.text;
-                                  });
-                                  ctrl.searchPlaces(_destCtrl.text);
-                                },
-                                onChanged: (v) => _onQueryChanged(v, false),
-                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                                decoration: InputDecoration(
-                                  hintText: 'Going to (e.g., Pune, Mysuru, Jaipur, Airport...)',
-                                  hintStyle: const TextStyle(fontSize: 13, color: RideFlowColors.textMuted, fontWeight: FontWeight.w400),
-                                  border: InputBorder.none,
-                                  isDense: true,
-                                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                                  suffixIcon: _destCtrl.text.isNotEmpty
-                                      ? IconButton(
-                                          icon: const Icon(Icons.close, size: 16, color: RideFlowColors.textMuted),
-                                          onPressed: () {
-                                            _destCtrl.clear();
-                                            _onQueryChanged('', false);
-                                          },
-                                        )
-                                      : null,
-                                ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _originCtrl,
+                                      focusNode: _originFocus,
+                                      onTap: () {
+                                        setState(() {
+                                          _editingOrigin = true;
+                                          _activeQuery = _originCtrl.text;
+                                        });
+                                        ctrl.searchPlaces(_originCtrl.text);
+                                      },
+                                      onChanged: (v) => _onQueryChanged(v, true),
+                                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                      decoration: InputDecoration(
+                                        hintText: 'Leaving from (e.g., BKC, Koramangala, HITEC...)',
+                                        hintStyle: const TextStyle(fontSize: 13, color: RideFlowColors.textMuted, fontWeight: FontWeight.w400),
+                                        border: InputBorder.none,
+                                        isDense: true,
+                                        contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                                        suffixIcon: _originCtrl.text.isNotEmpty
+                                            ? IconButton(
+                                                tooltip: 'Clear pickup point',
+                                                icon: const Icon(Icons.close, size: 16, color: RideFlowColors.textMuted),
+                                                onPressed: () {
+                                                  _originCtrl.clear();
+                                                  _onQueryChanged('', true);
+                                                },
+                                              )
+                                            : null,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
-                          ],
+                              const Divider(height: 1),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _destCtrl,
+                                      focusNode: _destFocus,
+                                      onTap: () {
+                                        setState(() {
+                                          _editingOrigin = false;
+                                          _activeQuery = _destCtrl.text;
+                                        });
+                                        ctrl.searchPlaces(_destCtrl.text);
+                                      },
+                                      onChanged: (v) => _onQueryChanged(v, false),
+                                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                                      decoration: InputDecoration(
+                                        hintText: 'Going to (e.g., Pune, Mysuru, Jaipur, Airport...)',
+                                        hintStyle: const TextStyle(fontSize: 13, color: RideFlowColors.textMuted, fontWeight: FontWeight.w400),
+                                        border: InputBorder.none,
+                                        isDense: true,
+                                        contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                                        suffixIcon: _destCtrl.text.isNotEmpty
+                                            ? IconButton(
+                                                tooltip: 'Clear drop-off point',
+                                                icon: const Icon(Icons.close, size: 16, color: RideFlowColors.textMuted),
+                                                onPressed: () {
+                                                  _destCtrl.clear();
+                                                  _onQueryChanged('', false);
+                                                },
+                                              )
+                                            : null,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Swap Pickup & Drop-off',
+                          icon: const Icon(Icons.swap_vert_rounded, color: RideFlowColors.royalBlue),
+                          onPressed: () {
+                            final oldO = _originCtrl.text;
+                            _originCtrl.text = _destCtrl.text;
+                            _destCtrl.text = oldO;
+                            ctrl.swapOriginAndDestination();
+                          },
                         ),
                       ],
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Swap Pickup & Drop-off',
-                    icon: const Icon(Icons.swap_vert_rounded, color: RideFlowColors.royalBlue),
-                    onPressed: () {
-                      final oldO = _originCtrl.text;
-                      _originCtrl.text = _destCtrl.text;
-                      _destCtrl.text = oldO;
-                      ctrl.swapOriginAndDestination();
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (ctrl.isSearchingPlaces)
-            const LinearProgressIndicator(minHeight: 2, color: RideFlowColors.royalBlue, backgroundColor: RideFlowColors.softBlueTint),
+                ),
+                if (ctrl.isSearchingPlaces)
+                  const LinearProgressIndicator(minHeight: 2, color: RideFlowColors.royalBlue, backgroundColor: RideFlowColors.softBlueTint),
 
-          // BlaBlaCar / Uber / Ola "Use Current Location" + Location Permission Prompt
-          ListTile(
-            dense: true,
-            leading: CircleAvatar(
-              radius: 18,
-              backgroundColor: RideFlowColors.softBlueTint,
-              child: ctrl.isLocatingUser
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.my_location_rounded, color: RideFlowColors.royalBlue, size: 18),
-            ),
-            title: Text(
-              ctrl.isLocatingUser ? 'Detecting GPS location...' : 'Use Current Location',
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: RideFlowColors.royalBlueDark),
-            ),
-            subtitle: Text(
-              userLoc != null
-                  ? '${userLoc.name}, ${userLoc.city}'
-                  : (ctrl.locationStatusMessage ?? 'Grant location permission for accurate Indian autofill'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, color: RideFlowColors.textSecondary),
-            ),
-            trailing: ctrl.locationPermission == LocationPermissionState.deniedForever
-                ? TextButton(
-                    onPressed: ctrl.openAppLocationSettings,
-                    child: const Text('Settings', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                  )
-                : const Icon(Icons.gps_fixed, color: RideFlowColors.royalBlue, size: 18),
-            onTap: () async {
-              final loc = await ctrl.requestLocationPermissionAndFetch(applyAsOrigin: _editingOrigin);
-              if (!mounted || loc == null) return;
-              if (_editingOrigin) {
-                _originCtrl.text = '${loc.name}, ${loc.city}';
-                ctrl.selectOrigin(loc);
-                setState(() => _editingOrigin = false);
-                _destFocus.requestFocus();
-              } else {
-                _destCtrl.text = '${loc.name}, ${loc.city}';
-                ctrl.selectDestination(loc);
-              }
-            },
-          ),
-          const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _activeQuery.trim().isEmpty
-                        ? (userLoc != null ? 'Nearby Indian Hubs & Popular Stops' : 'Popular Indian Pickup & Drop Points')
-                        : 'Autofill Matches in India (${ctrl.placeSuggestions.length})',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: RideFlowColors.textSecondary),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: () => context.push(_editingOrigin ? '/pickup-selection' : '/destination-selection'),
-                  child: const Row(
-                    children: [
-                      Icon(Icons.map_outlined, size: 14, color: RideFlowColors.royalBlue),
-                      SizedBox(width: 4),
-                      Text('Pick on Map', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: RideFlowColors.royalBlue)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: ListView.separated(
-              itemCount: ctrl.placeSuggestions.length,
-              separatorBuilder: (_, __) => const Divider(indent: 66, endIndent: 16, height: 1),
-              itemBuilder: (_, idx) {
-                final place = ctrl.placeSuggestions[idx];
-                final dist = ctrl.locationService.formatDistanceFrom(
-                  place,
-                  fromLat: userLoc?.latitude,
-                  fromLng: userLoc?.longitude,
-                );
-                return ListTile(
+                // BlaBlaCar / Uber / Ola "Use Current Location" + Location Permission Prompt
+                ListTile(
+                  dense: true,
                   leading: CircleAvatar(
-                    radius: 19,
-                    backgroundColor: RideFlowColors.surfaceVariant,
-                    child: Icon(_iconForPlace(place), color: RideFlowColors.deepNavy, size: 18),
+                    radius: 18,
+                    backgroundColor: RideFlowColors.softBlueTint,
+                    child: ctrl.isLocatingUser
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.my_location_rounded, color: RideFlowColors.royalBlue, size: 18),
                   ),
-                  title: _highlightedTitle('${place.name}, ${place.city}', _activeQuery),
+                  title: Text(
+                    ctrl.isLocatingUser ? 'Detecting GPS location...' : 'Use Current Location',
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: RideFlowColors.royalBlueDark),
+                  ),
                   subtitle: Text(
-                    place.address,
+                    userLoc != null
+                        ? '${userLoc.name}, ${userLoc.city}'
+                        : (ctrl.locationStatusMessage ?? 'Grant location permission for accurate Indian autofill'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 12, color: RideFlowColors.textSecondary),
                   ),
-                  trailing: dist != null
-                      ? Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: RideFlowColors.surfaceVariant,
-                            borderRadius: BorderRadius.circular(50),
-                          ),
-                          child: Text(dist, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: RideFlowColors.textSecondary)),
+                  trailing: ctrl.locationPermission == LocationPermissionState.deniedForever
+                      ? TextButton(
+                          onPressed: ctrl.openAppLocationSettings,
+                          child: const Text('Settings', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                         )
-                      : const Icon(Icons.north_west_rounded, size: 16, color: RideFlowColors.textMuted),
-                  onTap: () {
+                      : const Icon(Icons.gps_fixed, color: RideFlowColors.royalBlue, size: 18),
+                  onTap: () async {
+                    final loc = await ctrl.requestLocationPermissionAndFetch(applyAsOrigin: _editingOrigin);
+                    if (!mounted || loc == null) return;
                     if (_editingOrigin) {
-                      _originCtrl.text = '${place.name}, ${place.city}';
-                      ctrl.selectOrigin(place);
-                      setState(() {
-                        _editingOrigin = false;
-                        _activeQuery = '';
-                      });
-                      ctrl.searchPlaces('');
+                      _originCtrl.text = '${loc.name}, ${loc.city}';
+                      ctrl.selectOrigin(loc);
+                      setState(() => _editingOrigin = false);
                       _destFocus.requestFocus();
                     } else {
-                      _destCtrl.text = '${place.name}, ${place.city}';
-                      ctrl.selectDestination(place);
-                      FocusScope.of(context).unfocus();
+                      _destCtrl.text = '${loc.name}, ${loc.city}';
+                      ctrl.selectDestination(loc);
                     }
                   },
-                );
-              },
+                ),
+                const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _activeQuery.trim().isEmpty
+                              ? (userLoc != null ? 'Nearby Indian Hubs & Popular Stops' : 'Popular Indian Pickup & Drop Points')
+                              : 'Autofill Matches in India (${ctrl.placeSuggestions.length})',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: RideFlowColors.textSecondary),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      MediaQuery.withClampedTextScaling(
+                        maxScaleFactor: 1.35,
+                        child: TextButton.icon(
+                          onPressed: () => context.push(_editingOrigin ? '/pickup-selection' : '/destination-selection'),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          icon: const Icon(Icons.map_outlined, size: 15, color: RideFlowColors.royalBlue),
+                          label: const Text('Pick on Map', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: RideFlowColors.royalBlue)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (ctrl.placeSuggestions.isEmpty && _activeQuery.trim().isNotEmpty && !ctrl.isSearchingPlaces)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                    child: RideFlowCard(
+                      color: RideFlowColors.amberTint,
+                      borderColor: RideFlowColors.amber,
+                      child: Text(
+                        ctrl.locationService.lastSearchError ??
+                            'No matching Indian locations found for "$_activeQuery". Try a nearby city or pin directly on the map.',
+                        style: const TextStyle(fontSize: 12, color: RideFlowColors.textPrimary),
+                      ),
+                    ),
+                  ),
+                for (int idx = 0; idx < ctrl.placeSuggestions.length; idx++) ...[
+                  if (idx > 0) const Divider(indent: 66, endIndent: 16, height: 1),
+                  Builder(
+                    builder: (_) {
+                      final place = ctrl.placeSuggestions[idx];
+                      final dist = ctrl.locationService.formatDistanceFrom(
+                        place,
+                        fromLat: userLoc?.latitude,
+                        fromLng: userLoc?.longitude,
+                      );
+                      return ListTile(
+                        leading: CircleAvatar(
+                          radius: 19,
+                          backgroundColor: RideFlowColors.surfaceVariant,
+                          child: Icon(_iconForPlace(place), color: RideFlowColors.deepNavy, size: 18),
+                        ),
+                        title: _highlightedTitle('${place.name}, ${place.city}', _activeQuery),
+                        subtitle: Text(
+                          place.address,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, color: RideFlowColors.textSecondary),
+                        ),
+                        trailing: dist != null
+                            ? Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: RideFlowColors.surfaceVariant,
+                                  borderRadius: BorderRadius.circular(50),
+                                ),
+                                child: Text(dist, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: RideFlowColors.textSecondary)),
+                              )
+                            : const Icon(Icons.north_west_rounded, size: 16, color: RideFlowColors.textMuted),
+                        onTap: () {
+                          if (_editingOrigin) {
+                            _originCtrl.text = '${place.name}, ${place.city}';
+                            ctrl.selectOrigin(place);
+                            setState(() {
+                              _editingOrigin = false;
+                              _activeQuery = '';
+                            });
+                            ctrl.searchPlaces('');
+                            _destFocus.requestFocus();
+                          } else {
+                            _destCtrl.text = '${place.name}, ${place.city}';
+                            ctrl.selectDestination(place);
+                            FocusScope.of(context).unfocus();
+                          }
+                        },
+                      );
+                    },
+                  ),
+                ],
+              ],
             ),
           ),
           SafeArea(
             top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: RideFlowOutlinedButton(
-                      text: 'Pin on Map',
-                      icon: Icons.map_outlined,
-                      onPressed: () => context.push('/pickup-selection'),
+            child: MediaQuery.withClampedTextScaling(
+              maxScaleFactor: 1.35,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: RideFlowOutlinedButton(
+                        text: 'Pin on Map',
+                        icon: Icons.map_outlined,
+                        onPressed: () => context.push('/pickup-selection'),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    flex: 2,
-                    child: RideFlowPrimaryButton(
-                      text: 'Next: Date & Seats',
-                      style: RideFlowButtonStyle.royalBlue,
-                      onPressed: () => context.push('/date-time'),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: RideFlowPrimaryButton(
+                        text: 'Next: Date & Seats',
+                        style: RideFlowButtonStyle.royalBlue,
+                        onPressed: () => context.push('/date-time'),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -870,7 +903,7 @@ class PickupSelectionScreen extends ConsumerWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   child: Row(
                     children: [
-                      GestureDetector(onTap: () => context.pop(), child: const Icon(Icons.arrow_back_ios_new_rounded, size: 18)),
+                      GestureDetector(onTap: () => safePopOrGo(context), child: const Icon(Icons.arrow_back_ios_new_rounded, size: 18)),
                       const SizedBox(width: 12),
                       Expanded(
                         child: GestureDetector(
@@ -976,7 +1009,7 @@ class DestinationSelectionScreen extends ConsumerWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   child: Row(
                     children: [
-                      GestureDetector(onTap: () => context.pop(), child: const Icon(Icons.arrow_back_ios_new_rounded, size: 18)),
+                      GestureDetector(onTap: () => safePopOrGo(context), child: const Icon(Icons.arrow_back_ios_new_rounded, size: 18)),
                       const SizedBox(width: 12),
                       Expanded(child: Text(dest.name, style: const TextStyle(fontWeight: FontWeight.w600))),
                       const Icon(Icons.flag, color: RideFlowColors.dangerRed, size: 20),

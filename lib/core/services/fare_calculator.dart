@@ -135,6 +135,73 @@ class FareCalculator {
     return null;
   }
 
+  /// Adds [months] calendar months to [base] (clamping end-of-month days cleanly, e.g., Jan 31 + 1m -> Feb 28/29).
+  static DateTime addCalendarMonths(DateTime base, int months) {
+    final totalMonths = (base.year * 12 + (base.month - 1)) + months;
+    final targetYear = totalMonths ~/ 12;
+    final targetMonth = (totalMonths % 12) + 1;
+    final lastDayOfTargetMonth = DateTime(targetYear, targetMonth + 1, 0).day;
+    final clampedDay = base.day > lastDayOfTargetMonth ? lastDayOfTargetMonth : base.day;
+    return DateTime(targetYear, targetMonth, clampedDay);
+  }
+
+  /// Combines parsed ride date and departure time into a local [DateTime].
+  static DateTime? combineRideDateTime(String dateRaw, String timeRaw) {
+    final d = parseRideDate(dateRaw);
+    final mins = parseTimeMinutes(timeRaw);
+    if (d == null || mins == null) return null;
+    return DateTime(d.year, d.month, d.day, mins ~/ 60, mins % 60);
+  }
+
+  /// Parses duration display text (e.g. `1h 49m`, `3h 0m`, `45m`) into total minutes.
+  static int parseDurationMinutes(String durationText, {int fallbackMinutes = 180}) {
+    final text = durationText.trim().toLowerCase();
+    if (text.isEmpty) return fallbackMinutes;
+    final hm = RegExp(r'(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?').firstMatch(text);
+    if (hm == null) return fallbackMinutes;
+    final h = int.tryParse(hm.group(1) ?? '') ?? 0;
+    final m = int.tryParse(hm.group(2) ?? '') ?? 0;
+    final total = h * 60 + m;
+    return total > 0 ? total : fallbackMinutes;
+  }
+
+  /// Validates departure schedule against strict calendar rules, no-past-departure rule,
+  /// and organiser-configured advance booking horizon (`maxAdvanceMonths`, default 3 calendar months).
+  static String? validateDepartureSchedule({
+    required String dateRaw,
+    required String timeRaw,
+    required int maxAdvanceMonths,
+    DateTime? now,
+  }) {
+    final parsedDate = parseRideDate(dateRaw);
+    if (parsedDate == null) {
+      return 'Please enter a valid departure date (e.g., Dec 28, 2026).';
+    }
+    final parsedMins = parseTimeMinutes(timeRaw);
+    if (parsedMins == null) {
+      return 'Please enter a valid departure time (e.g., 07:30 AM).';
+    }
+    final effectiveNow = now ?? DateTime.now();
+    final today = DateTime(effectiveNow.year, effectiveNow.month, effectiveNow.day);
+    final departureDt = DateTime(
+      parsedDate.year,
+      parsedDate.month,
+      parsedDate.day,
+      parsedMins ~/ 60,
+      parsedMins % 60,
+    );
+    if (parsedDate.isBefore(today) || departureDt.isBefore(effectiveNow)) {
+      return 'Departure date and time must be in the future (past departures cannot be published or saved).';
+    }
+    final safeMonths = maxAdvanceMonths.clamp(1, 36);
+    final cutoffDate = addCalendarMonths(today, safeMonths);
+    if (parsedDate.isAfter(cutoffDate)) {
+      final cutoffFormatted = DateFormat('MMM dd, yyyy').format(cutoffDate);
+      return 'Departure date exceeds the $safeMonths-month advance publishing window (latest allowed: $cutoffFormatted).';
+    }
+    return null;
+  }
+
   static bool datesMatch(String a, String b) {
     final da = parseRideDate(a);
     final db = parseRideDate(b);
@@ -167,12 +234,16 @@ class FareCalculator {
     final filtered = rides.where((ride) {
       // Passengers only see published/ongoing rides (not drafts or awaiting_driver)
       final visible = ride.status == RideStatus.published || ride.status == RideStatus.ongoing;
+      final qOrigCity = query.origin?.city.trim().toLowerCase() ?? '';
+      final qOrigName = query.origin?.name.trim().toLowerCase() ?? '';
+      final qDestCity = query.destination?.city.trim().toLowerCase() ?? '';
+      final qDestName = query.destination?.name.trim().toLowerCase() ?? '';
       final matchesOrigin = query.origin == null ||
-          ride.origin.city.toLowerCase().contains(query.origin!.city.toLowerCase()) ||
-          ride.origin.name.toLowerCase().contains(query.origin!.name.toLowerCase());
+          (qOrigCity.isNotEmpty && ride.origin.city.trim().toLowerCase().contains(qOrigCity)) ||
+          (qOrigName.isNotEmpty && ride.origin.name.trim().toLowerCase().contains(qOrigName));
       final matchesDest = query.destination == null ||
-          ride.destination.city.toLowerCase().contains(query.destination!.city.toLowerCase()) ||
-          ride.destination.name.toLowerCase().contains(query.destination!.name.toLowerCase());
+          (qDestCity.isNotEmpty && ride.destination.city.trim().toLowerCase().contains(qDestCity)) ||
+          (qDestName.isNotEmpty && ride.destination.name.trim().toLowerCase().contains(qDestName));
       final matchesDate = !hasDateFilter || datesMatch(ride.departureDate, query.date);
       final matchesTimePref = query.timePreference == null ||
           matchesTimePreference(ride.departureTime, query.timePreference!);

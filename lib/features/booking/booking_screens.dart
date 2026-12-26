@@ -159,53 +159,59 @@ class _BookingStatusPendingScreenState extends ConsumerState<BookingStatusPendin
     return Scaffold(
       backgroundColor: RideFlowColors.surface,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const SizedBox(height: 16),
-              Column(
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: (constraints.maxHeight - 48).clamp(0, double.infinity)),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Container(
-                    width: 72,
-                    height: 72,
-                    decoration: const BoxDecoration(shape: BoxShape.circle, color: RideFlowColors.softBlueTint),
-                    child: const Icon(Icons.hourglass_top_rounded, color: RideFlowColors.royalBlue, size: 36),
+                  const SizedBox(height: 16),
+                  Column(
+                    children: [
+                      Container(
+                        width: 72,
+                        height: 72,
+                        decoration: const BoxDecoration(shape: BoxShape.circle, color: RideFlowColors.softBlueTint),
+                        child: const Icon(Icons.hourglass_top_rounded, color: RideFlowColors.royalBlue, size: 36),
+                      ),
+                      const SizedBox(height: 20),
+                      const Text('Waiting for Driver', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Waiting for driver confirmation on your booking request.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: RideFlowColors.textSecondary),
+                      ),
+                      const SizedBox(height: 28),
+                      Text('$h:${m}h ${s}s', style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w800, color: RideFlowColors.deepNavy)),
+                      const Text('Time remaining', style: TextStyle(fontSize: 12, color: RideFlowColors.textMuted)),
+                    ],
                   ),
                   const SizedBox(height: 20),
-                  const Text('Waiting for Driver', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Waiting for driver confirmation on your booking request.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: RideFlowColors.textSecondary),
-                  ),
-                  const SizedBox(height: 28),
-                  Text('$h:${m}h ${s}s', style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w800, color: RideFlowColors.deepNavy)),
-                  const Text('Time remaining', style: TextStyle(fontSize: 12, color: RideFlowColors.textMuted)),
-                ],
-              ),
-              Column(
-                children: [
-                  RideFlowPrimaryButton(
-                    text: 'Simulate Driver Approval',
-                    style: RideFlowButtonStyle.royalBlue,
-                    onPressed: () {
-                      final active = ref.read(rideFlowProvider).activeBooking;
-                      if (active != null) ref.read(rideFlowProvider).approveBooking(active.id);
-                      context.push('/booking-confirmed');
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  RideFlowOutlinedButton(
-                    text: 'Cancel Request',
-                    textColor: RideFlowColors.textSecondary,
-                    onPressed: () => context.push('/booking-cancellation'),
+                  Column(
+                    children: [
+                      RideFlowPrimaryButton(
+                        text: 'Simulate Driver Approval',
+                        style: RideFlowButtonStyle.royalBlue,
+                        onPressed: () {
+                          final active = ref.read(rideFlowProvider).activeBooking;
+                          if (active != null) ref.read(rideFlowProvider).approveBooking(active.id);
+                          context.push('/booking-confirmed');
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      RideFlowOutlinedButton(
+                        text: 'Cancel Request',
+                        textColor: RideFlowColors.textSecondary,
+                        onPressed: () => context.push('/booking-cancellation'),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -756,30 +762,35 @@ class PaymentFailureScreen extends ConsumerWidget {
     return Scaffold(
       backgroundColor: RideFlowColors.surface,
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 84,
-                height: 84,
-                decoration: const BoxDecoration(shape: BoxShape.circle, color: RideFlowColors.dangerRed),
-                child: const Icon(Icons.close, color: Colors.white, size: 46),
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: (constraints.maxHeight - 48).clamp(0, double.infinity)),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 84,
+                    height: 84,
+                    decoration: const BoxDecoration(shape: BoxShape.circle, color: RideFlowColors.dangerRed),
+                    child: const Icon(Icons.close, color: Colors.white, size: 46),
+                  ),
+                  const SizedBox(height: 24),
+                  const Text('Payment Failure', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 8),
+                  Text(
+                    res?.errorMessage ?? 'Transaction declined. Please retry or choose another UPI/card option.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: RideFlowColors.textSecondary),
+                  ),
+                  const SizedBox(height: 32),
+                  RideFlowPrimaryButton(text: 'Retry', style: RideFlowButtonStyle.royalBlue, onPressed: () => context.pop()),
+                  const SizedBox(height: 12),
+                  RideFlowOutlinedButton(text: 'Support Shortcut', onPressed: () => context.push('/help')),
+                ],
               ),
-              const SizedBox(height: 24),
-              const Text('Payment Failure', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-              const SizedBox(height: 8),
-              Text(
-                res?.errorMessage ?? 'Transaction declined. Please retry or choose another UPI/card option.',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: RideFlowColors.textSecondary),
-              ),
-              const SizedBox(height: 32),
-              RideFlowPrimaryButton(text: 'Retry', style: RideFlowButtonStyle.royalBlue, onPressed: () => context.pop()),
-              const SizedBox(height: 12),
-              RideFlowOutlinedButton(text: 'Support Shortcut', onPressed: () => context.push('/help')),
-            ],
+            ),
           ),
         ),
       ),

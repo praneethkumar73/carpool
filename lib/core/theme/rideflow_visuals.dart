@@ -250,8 +250,15 @@ class TopDownSeatSelector extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: sortedRowKeys.map((rowKey) {
                 final rowSeats = rowsByIndex[rowKey]!;
+                final alignment = rowSeats.length == 1
+                    ? (rowSeats.first.column >= 2
+                        ? MainAxisAlignment.end
+                        : rowSeats.first.column == 1
+                            ? MainAxisAlignment.center
+                            : MainAxisAlignment.start)
+                    : MainAxisAlignment.spaceBetween;
                 return Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  mainAxisAlignment: alignment,
                   children: rowSeats
                       .map((s) => _SeatTile(
                             seat: s,

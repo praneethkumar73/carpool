@@ -82,8 +82,31 @@ class RideFlowController extends ChangeNotifier {
   PaymentResult? lastPaymentResult;
   bool simulatePaymentFailure = false;
   bool liveLocationShared = true;
+  bool pushNotificationsEnabled = true;
+  bool tripOffersEnabled = false;
 
   String? lastSyncError;
+
+  void _requireAuthenticated(String actionLabel) {
+    if (!isAuthenticated || currentUser.id.trim().isEmpty) {
+      throw StateError('Authentication required to $actionLabel. Please sign in first.');
+    }
+  }
+
+  static String _formatDateLabel(DateTime dt) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${months[dt.month - 1]} ${dt.day.toString().padLeft(2, '0')}, ${dt.year}';
+  }
+
+  void setPushNotificationsEnabled(bool value) {
+    pushNotificationsEnabled = value;
+    notifyListeners();
+  }
+
+  void setTripOffersEnabled(bool value) {
+    tripOffersEnabled = value;
+    notifyListeners();
+  }
 
   RideFlowController({
     RfdbBackendService? rfdbService,
@@ -209,6 +232,19 @@ class RideFlowController extends ChangeNotifier {
         managedAccounts = List<ManagedAccount>.from(restored.managedAccounts);
         notifications = List<AppNotification>.from(restored.notifications);
         platformConfig = restored.platformConfig;
+        if (restored.publishDraft != null) {
+          publishDraft = restored.publishDraft!;
+        }
+        chatThreads = List<ChatThread>.from(restored.chatThreads);
+        messagesByThread = restored.messagesByThread.map(
+          (k, v) => MapEntry(k, List<ChatMessage>.from(v)),
+        );
+        rideAlerts = List<RideAlert>.from(restored.rideAlerts);
+        reviews = List<Review>.from(restored.reviews);
+        emergencyContacts = List<EmergencyContact>.from(restored.emergencyContacts);
+        liveLocationShared = restored.liveLocationShared;
+        pushNotificationsEnabled = restored.pushNotificationsEnabled;
+        tripOffersEnabled = restored.tripOffersEnabled;
       }
     } catch (e) {
       debugPrint('[RideFlowController] Session hydration error: $e');
@@ -312,6 +348,15 @@ class RideFlowController extends ChangeNotifier {
         managedAccounts: managedAccounts,
         notifications: notifications,
         platformConfig: platformConfig,
+        publishDraft: publishDraft,
+        chatThreads: chatThreads,
+        messagesByThread: messagesByThread,
+        rideAlerts: rideAlerts,
+        reviews: reviews,
+        emergencyContacts: emergencyContacts,
+        liveLocationShared: liveLocationShared,
+        pushNotificationsEnabled: pushNotificationsEnabled,
+        tripOffersEnabled: tripOffersEnabled,
       ),
     );
   }
@@ -398,6 +443,12 @@ class RideFlowController extends ChangeNotifier {
     rideAlerts = [];
     reviews = [];
     emergencyContacts = [];
+    liveLocationShared = true;
+    pushNotificationsEnabled = true;
+    tripOffersEnabled = false;
+    publishDraft = PublishRideDraft(
+      date: _formatDateLabel(DateTime.now().add(const Duration(days: 1))),
+    );
 
     faqArticles = const [
       FaqArticle(
@@ -490,16 +541,25 @@ class RideFlowController extends ChangeNotifier {
     final derivedName = resolvedEmail.contains('@') ? resolvedEmail.split('@').first : 'Member';
     final resolvedId = authRes.userId ?? (currentUser.id.isNotEmpty ? currentUser.id : _nextId('user'));
     final existingParts = (authRes.fullName ?? '').trim().split(' ').where((p) => p.isNotEmpty).toList();
+    final resolvedFirst = (authRes.firstName != null && authRes.firstName!.trim().isNotEmpty)
+        ? authRes.firstName!.trim()
+        : (existingParts.isNotEmpty
+            ? existingParts.first
+            : (currentUser.firstName.isNotEmpty ? currentUser.firstName : derivedName));
+    final resolvedLast = (authRes.lastName != null && authRes.lastName!.trim().isNotEmpty)
+        ? authRes.lastName!.trim()
+        : (existingParts.length > 1 ? existingParts.skip(1).join(' ') : currentUser.lastName);
     currentUser = currentUser.copyWith(
       id: resolvedId,
-      firstName: existingParts.isNotEmpty
-          ? existingParts.first
-          : (currentUser.firstName.isNotEmpty ? currentUser.firstName : derivedName),
-      lastName: existingParts.length > 1 ? existingParts.skip(1).join(' ') : currentUser.lastName,
+      firstName: resolvedFirst,
+      lastName: resolvedLast,
       role: activeRole,
       email: resolvedEmail,
       phone: resolvedPhone,
       city: (authRes.city ?? '').isNotEmpty ? authRes.city : currentUser.city,
+      bio: authRes.bio ?? currentUser.bio,
+      photoUrl: authRes.photoUrl ?? currentUser.photoUrl,
+      preferences: authRes.preferences ?? currentUser.preferences,
       verification: currentUser.verification.copyWith(
         emailVerified: authRes.emailVerified,
         phoneVerified: authRes.phoneVerified,
@@ -571,11 +631,18 @@ class RideFlowController extends ChangeNotifier {
     final nameParts = (verifyRes.fullName ?? linked.fullName).trim().split(' ').where((p) => p.isNotEmpty).toList();
     currentUser = linked.copyWith(
       id: (verifyRes.userId != null && verifyRes.userId!.isNotEmpty) ? verifyRes.userId : linked.id,
-      firstName: nameParts.isNotEmpty ? nameParts.first : linked.firstName,
-      lastName: nameParts.length > 1 ? nameParts.skip(1).join(' ') : linked.lastName,
+      firstName: (verifyRes.firstName != null && verifyRes.firstName!.trim().isNotEmpty)
+          ? verifyRes.firstName!.trim()
+          : (nameParts.isNotEmpty ? nameParts.first : linked.firstName),
+      lastName: (verifyRes.lastName != null && verifyRes.lastName!.trim().isNotEmpty)
+          ? verifyRes.lastName!.trim()
+          : (nameParts.length > 1 ? nameParts.skip(1).join(' ') : linked.lastName),
       email: resolvedEmail,
       phone: resolvedPhone,
       city: (verifyRes.city ?? '').isNotEmpty ? verifyRes.city : linked.city,
+      bio: verifyRes.bio ?? linked.bio,
+      photoUrl: verifyRes.photoUrl ?? linked.photoUrl,
+      preferences: verifyRes.preferences ?? linked.preferences,
       role: activeRole,
       verification: linked.verification.copyWith(
         emailVerified: verifyRes.emailVerified || linked.verification.emailVerified,
@@ -643,7 +710,7 @@ class RideFlowController extends ChangeNotifier {
     );
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'New Admin Account Added',
         body: '$cleanName ($normalizedEmail) now has Admin access.',
         timestamp: 'Just now',
@@ -1088,7 +1155,7 @@ class RideFlowController extends ChangeNotifier {
     _trackBgSync(rfdb.syncDriverRecord(record));
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'Driver KYC Pending Admin Approval',
         body: '${record.fullName} (DL + Aadhaar Front/Back • ${pub.publisherId}) queued for Admin approval.',
         timestamp: 'Just now',
@@ -1134,6 +1201,8 @@ class RideFlowController extends ChangeNotifier {
   }
 
   /// Driver Flow: Verification Failed -> Fix deficiencies, re-upload DL & Aadhaar Front/Back -> Verification Hold
+  /// SRC-045: Strictly validates DL format, Aadhaar format (mandatory per DEC-OWNER-08), non-past expiry date,
+  /// and duplicate DL/Aadhaar before uploading or mutating state.
   Future<void> resubmitDriverLicense({
     required String driverId,
     required String licenseNumber,
@@ -1144,6 +1213,41 @@ class RideFlowController extends ChangeNotifier {
     String? aadhaarFrontImage,
     String? aadhaarBackImage,
   }) async {
+    final existing = drivers.where((d) => d.driverId == driverId).firstOrNull;
+    if (existing == null) {
+      throw StateError('Driver "$driverId" not found.');
+    }
+
+    final effectiveDl = licenseNumber.trim().isEmpty ? existing.licenseNumber : licenseNumber.trim();
+    final dlErr = Validators.validateIndianDrivingLicense(effectiveDl);
+    if (dlErr != null) {
+      throw InputValidationException(dlErr);
+    }
+
+    final effectiveAadhaar = (aadhaarNumber ?? '').trim().isEmpty ? existing.aadhaarNumber : aadhaarNumber!.trim();
+    final aadErr = Validators.validateIndianAadhaar(effectiveAadhaar);
+    if (aadErr != null) {
+      throw InputValidationException(aadErr);
+    }
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final expDateOnly = DateTime(expiryDate.year, expiryDate.month, expiryDate.day);
+    if (expDateOnly.isBefore(today)) {
+      throw const InputValidationException('Driving Licence expiry date cannot be in the past.');
+    }
+
+    final normDl = Validators.normalizeDrivingLicense(effectiveDl);
+    if (normDl.isNotEmpty &&
+        drivers.any((d) => d.driverId != driverId && Validators.normalizeDrivingLicense(d.licenseNumber) == normDl)) {
+      throw const DuplicateDriverLicenseException();
+    }
+    final normAadhaar = Validators.normalizeAadhaar(effectiveAadhaar);
+    if (normAadhaar.length == 12 &&
+        drivers.any((d) => d.driverId != driverId && Validators.normalizeAadhaar(d.aadhaarNumber) == normAadhaar)) {
+      throw const InputValidationException('A driver with this Aadhaar number is already registered.');
+    }
+
     final dlF = dlFrontImage != null && dlFrontImage.isNotEmpty
         ? await rfdb.uploadComplianceAsset('licenses', driverId, 'dl_front_resubmitted.jpg', localFilePath: dlFrontImage)
         : null;
@@ -1159,8 +1263,8 @@ class RideFlowController extends ChangeNotifier {
     drivers = drivers.map((d) {
       if (d.driverId == driverId) {
         final updated = d.copyWith(
-          licenseNumber: licenseNumber.trim().isEmpty ? d.licenseNumber : licenseNumber.trim().toUpperCase(),
-          aadhaarNumber: (aadhaarNumber ?? '').trim().isEmpty ? d.aadhaarNumber : aadhaarNumber!.trim(),
+          licenseNumber: effectiveDl.toUpperCase(),
+          aadhaarNumber: effectiveAadhaar,
           licenseExpiryDate: expiryDate,
           licenseDocumentUrl: dlF ?? d.licenseDocumentUrl,
           dlFrontImage: dlF ?? d.dlFrontImage,
@@ -1210,8 +1314,9 @@ class RideFlowController extends ChangeNotifier {
     return veh.approvalStatus == VehicleApprovalStatus.approved;
   }
 
-  /// SRC-006: Checks if a vehicle or driver already has an active overlapping operational ride.
-  /// Cancelled and completed rides never block new schedules.
+  /// SRC-006: Checks if a vehicle or driver already has an active overlapping operational ride,
+  /// using full `[start, end)` DateTime intervals so midnight-crossing rides (e.g., 23:30 + 1h49m vs 00:30 next day)
+  /// are reliably detected. Cancelled and completed rides never block new schedules.
   String? _findScheduleConflict({
     required String departureDate,
     required String departureTime,
@@ -1219,8 +1324,15 @@ class RideFlowController extends ChangeNotifier {
     required String driverId,
     String? excludeRideId,
     int conflictWindowMinutes = 180,
+    String? durationText,
   }) {
+    final targetStart = FareCalculator.combineRideDateTime(departureDate, departureTime);
+    final targetDur = max(
+      FareCalculator.parseDurationMinutes(durationText ?? '', fallbackMinutes: conflictWindowMinutes),
+      conflictWindowMinutes,
+    );
     final targetMins = FareCalculator.parseTimeMinutes(departureTime);
+
     for (final existing in rides) {
       if (excludeRideId != null && existing.id == excludeRideId) continue;
       if (existing.status == RideStatus.cancelled || existing.status == RideStatus.completed) continue;
@@ -1229,12 +1341,22 @@ class RideFlowController extends ChangeNotifier {
       final sameDriver = driverId.isNotEmpty && existing.assignedDriverId == driverId;
       if (!sameVehicle && !sameDriver) continue;
 
-      if (!FareCalculator.datesMatch(existing.departureDate, departureDate)) continue;
-
-      final existingMins = FareCalculator.parseTimeMinutes(existing.departureTime);
-      final overlaps = (targetMins != null && existingMins != null)
-          ? (targetMins - existingMins).abs() < conflictWindowMinutes
-          : existing.departureTime.trim().toLowerCase() == departureTime.trim().toLowerCase();
+      final existingStart = FareCalculator.combineRideDateTime(existing.departureDate, existing.departureTime);
+      bool overlaps = false;
+      if (targetStart != null && existingStart != null) {
+        final existingDur = max(
+          FareCalculator.parseDurationMinutes(existing.durationText, fallbackMinutes: conflictWindowMinutes),
+          conflictWindowMinutes,
+        );
+        final targetEnd = targetStart.add(Duration(minutes: targetDur));
+        final existingEnd = existingStart.add(Duration(minutes: existingDur));
+        overlaps = targetStart.isBefore(existingEnd) && existingStart.isBefore(targetEnd);
+      } else if (FareCalculator.datesMatch(existing.departureDate, departureDate)) {
+        final existingMins = FareCalculator.parseTimeMinutes(existing.departureTime);
+        overlaps = (targetMins != null && existingMins != null)
+            ? (targetMins - existingMins).abs() < conflictWindowMinutes
+            : existing.departureTime.trim().toLowerCase() == departureTime.trim().toLowerCase();
+      }
 
       if (overlaps) {
         if (sameDriver && sameVehicle) {
@@ -1300,11 +1422,18 @@ class RideFlowController extends ChangeNotifier {
     return true;
   }
 
-  void rejectRideAssignment(String rideId, String reason) {
+  /// SRC-010: Ongoing, completed, and cancelled rides cannot reject a driver assignment.
+  bool rejectRideAssignment(String rideId, String reason) {
+    final target = findRideById(rideId);
+    if (target == null ||
+        target.status == RideStatus.ongoing ||
+        target.status == RideStatus.cancelled ||
+        target.status == RideStatus.completed) {
+      return false;
+    }
     Ride? updatedRide;
     rides = rides.map((r) {
       if (r.id == rideId) {
-        if (r.status == RideStatus.cancelled || r.status == RideStatus.completed) return r;
         final pubPhone = findPublisherById(r.publisherId)?.phone ?? '';
         final pubCity = findPublisherById(r.publisherId)?.city ?? r.origin.city;
         updatedRide = r.copyWith(
@@ -1340,26 +1469,40 @@ class RideFlowController extends ChangeNotifier {
       ...notifications,
     ];
     notifyListeners();
+    return true;
   }
 
+  /// SRC-007, SRC-010, SRC-030: Enforces strict step-by-step driver phase progression
+  /// (`assigned -> arrivedAtPickup -> tripStarted -> tripCompleted`) with live driver & vehicle eligibility checks.
+  /// Unassigned rides or non-ongoing rides can NEVER be completed.
   bool advanceDriverTripPhase(String rideId, DriverTripPhase phase) {
     final target = findRideById(rideId);
     if (target == null) return false;
-    // SRC-010: Terminal rides can never restart, and trip phases can only move strictly forward!
+    // SRC-010: Terminal rides can never transition
     if (target.status == RideStatus.cancelled || target.status == RideStatus.completed) {
       return false;
     }
-    if (phase.index <= target.driverPhase.index) {
+    // Enforce strict next-step progression (no skipping directly from assigned -> tripCompleted!)
+    final expectedNext = switch (target.driverPhase) {
+      DriverTripPhase.assigned => DriverTripPhase.arrivedAtPickup,
+      DriverTripPhase.arrivedAtPickup => DriverTripPhase.tripStarted,
+      DriverTripPhase.tripStarted => DriverTripPhase.tripCompleted,
+      DriverTripPhase.tripCompleted => null,
+    };
+    if (expectedNext == null || phase != expectedNext) {
       return false;
     }
-    // SRC-007: Starting or arriving on a trip rechecks live vehicle & driver eligibility
-    if (phase == DriverTripPhase.arrivedAtPickup || phase == DriverTripPhase.tripStarted) {
-      if (!_isVehicleCurrentlyEligible(target.vehicle.id)) return false;
-      if (target.assignedDriverId.isNotEmpty &&
-          !_isDriverCurrentlyEligible(target.assignedDriverId, publisherId: target.publisherId)) {
-        return false;
-      }
+    if (phase == DriverTripPhase.tripCompleted && target.status != RideStatus.ongoing) {
+      return false;
     }
+
+    // SRC-007 & SRC-030: Every operational phase requires an assigned, currently-eligible driver AND approved vehicle
+    if (target.assignedDriverId.trim().isEmpty) return false;
+    if (!_isVehicleCurrentlyEligible(target.vehicle.id)) return false;
+    if (!_isDriverCurrentlyEligible(target.assignedDriverId, publisherId: target.publisherId)) {
+      return false;
+    }
+
     // SRC-006: Prevent starting a second simultaneous ongoing trip for the same driver or vehicle!
     if (phase == DriverTripPhase.tripStarted) {
       final hasOngoingConflict = rides.any((other) {
@@ -1638,6 +1781,130 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// REQ-OWNER-05: Allows Publishers to edit existing vehicle details (pending, approved, or rejected).
+  /// Material compliance/identity changes (make, model, plate, capacity, RC, insurance, PUC) trigger Admin re-approval;
+  /// cosmetic edits (colour, amenities) preserve approval status. Protects active booked seat commitments.
+  Vehicle editVehicleDetails({
+    required String vehicleId,
+    String? make,
+    String? model,
+    int? year,
+    String? color,
+    String? licensePlate,
+    CarType? carType,
+    int? totalPassengerSeats,
+    String? rcNumber,
+    String? insuranceExpiry,
+    String? pucExpiry,
+    List<String>? amenities,
+  }) {
+    final existing = vehicles.where((v) => v.id == vehicleId).firstOrNull;
+    if (existing == null) {
+      throw StateError('Vehicle "$vehicleId" not found.');
+    }
+
+    final resolvedPlate = (licensePlate ?? existing.licensePlate).trim().toUpperCase();
+    if (resolvedPlate.isEmpty) {
+      throw const InputValidationException('Vehicle license plate cannot be empty.');
+    }
+    final normPlate = Validators.normalizeVehiclePlate(resolvedPlate);
+    if (vehicles.any((v) => v.id != vehicleId && Validators.normalizeVehiclePlate(v.licensePlate) == normPlate)) {
+      throw const DuplicateVehiclePlateException();
+    }
+
+    final resolvedSeats = totalPassengerSeats ?? existing.totalPassengerSeats;
+    if (resolvedSeats < 1 || resolvedSeats > 7) {
+      throw const InputValidationException('Vehicle passenger capacity must be between 1 and 7 seats.');
+    }
+
+    // Ensure capacity reduction does not violate active ride bookings on this vehicle
+    for (final r in rides) {
+      if (r.vehicle.id != vehicleId) continue;
+      if (r.status == RideStatus.cancelled || r.status == RideStatus.completed) continue;
+      final bookedCount = r.seats.where((s) => s.status == SeatStatus.booked).length;
+      if (resolvedSeats < bookedCount) {
+        throw InputValidationException(
+          'Cannot reduce seats to $resolvedSeats: active ride ${r.id} already has $bookedCount booked seat(s).',
+        );
+      }
+    }
+
+    final newMake = (make ?? existing.make).trim();
+    final newModel = (model ?? existing.model).trim();
+    final newColor = (color ?? existing.color).trim();
+    final newRc = (rcNumber ?? existing.rcNumber).trim();
+    final newIns = (insuranceExpiry ?? existing.insuranceExpiry).trim();
+    final newPuc = (pucExpiry ?? existing.pucExpiry).trim();
+
+    final materialChanged = newMake != existing.make ||
+        newModel != existing.model ||
+        resolvedPlate != existing.licensePlate ||
+        resolvedSeats != existing.totalPassengerSeats ||
+        newRc != existing.rcNumber ||
+        newIns != existing.insuranceExpiry ||
+        newPuc != existing.pucExpiry;
+
+    final nextStatus = (existing.approvalStatus == VehicleApprovalStatus.rejected || materialChanged)
+        ? VehicleApprovalStatus.pendingApproval
+        : existing.approvalStatus;
+
+    final updated = existing.copyWith(
+      make: newMake.isEmpty ? existing.make : newMake,
+      model: newModel.isEmpty ? existing.model : newModel,
+      year: year ?? existing.year,
+      color: newColor.isEmpty ? existing.color : newColor,
+      licensePlate: resolvedPlate,
+      carType: carType ?? existing.carType,
+      totalPassengerSeats: resolvedSeats,
+      rcNumber: newRc.isEmpty ? existing.rcNumber : newRc,
+      insuranceExpiry: newIns.isEmpty ? existing.insuranceExpiry : newIns,
+      pucExpiry: newPuc.isEmpty ? existing.pucExpiry : newPuc,
+      amenities: amenities ?? existing.amenities,
+      approvalStatus: nextStatus,
+      clearRejection: nextStatus == VehicleApprovalStatus.pendingApproval,
+    );
+
+    vehicles = vehicles.map((v) => v.id == vehicleId ? updated : v).toList();
+    // Keep non-terminal rides referencing this vehicle synchronized
+    rides = rides.map((r) {
+      if (r.vehicle.id == vehicleId && r.status != RideStatus.cancelled && r.status != RideStatus.completed) {
+        final syncedRide = r.copyWith(vehicle: updated);
+        _syncRideIntoBookings(syncedRide);
+        return syncedRide;
+      }
+      return r;
+    }).toList();
+
+    _trackBgSync(rfdb.syncVehicle(updated));
+    notifyListeners();
+    return updated;
+  }
+
+  /// REQ-OWNER-06: Saves custom enabled/disabled passenger seats for a vehicle's RHD cabin layout.
+  Vehicle updateVehicleSeatLayout(String vehicleId, List<String> disabledSeatIds) {
+    final existing = vehicles.where((v) => v.id == vehicleId).firstOrNull;
+    if (existing == null) {
+      throw StateError('Vehicle "$vehicleId" not found.');
+    }
+    final allSeatIds = defaultSeatLayout(totalPassengerSeats: existing.totalPassengerSeats)
+        .where((s) => s.status != SeatStatus.driver)
+        .map((s) => s.seatId.toUpperCase())
+        .toSet();
+    final cleanedDisabled = disabledSeatIds
+        .map((s) => s.trim().toUpperCase())
+        .where((s) => allSeatIds.contains(s))
+        .toSet()
+        .toList();
+    if (allSeatIds.length - cleanedDisabled.length < 1) {
+      throw const InputValidationException('At least 1 passenger seat must remain enabled on the vehicle.');
+    }
+    final updated = existing.copyWith(disabledSeatIds: cleanedDisabled);
+    vehicles = vehicles.map((v) => v.id == vehicleId ? updated : v).toList();
+    _trackBgSync(rfdb.syncVehicle(updated));
+    notifyListeners();
+    return updated;
+  }
+
   /// Publisher Flow: Rejection Notice -> Fix issues, re-submit RC/Insurance/PUC -> pending_approval
   void resubmitVehicleCompliance({
     required String vehicleId,
@@ -1678,12 +1945,36 @@ class RideFlowController extends ChangeNotifier {
   }
 
   Future<Ride> publishRide() async {
+    _requireAuthenticated('publish a ride');
     if (activeRole == UserRole.passenger) {
       throw StateError('Passengers cannot publish rides. Switch to the Publisher role to publish a ride.');
     }
     final pub = activePublisher;
     if (pub == null) {
       throw StateError('Create a Publisher Fleet Account first before publishing a ride.');
+    }
+
+    // SRC-044: Validate origin & destination endpoints (non-empty names/cities, valid coordinates, distinct route)
+    final origin = publishDraft.origin;
+    final dest = publishDraft.destination;
+    if (origin.name.trim().isEmpty || origin.city.trim().isEmpty) {
+      throw const InputValidationException('Please select a valid pickup location.');
+    }
+    if (dest.name.trim().isEmpty || dest.city.trim().isEmpty) {
+      throw const InputValidationException('Please select a valid drop-off destination.');
+    }
+    if (!LocationService.isValidCoordinate(origin.latitude, origin.longitude) ||
+        !LocationService.isValidCoordinate(dest.latitude, dest.longitude)) {
+      throw const InputValidationException('Pickup or destination coordinates are out of valid geographic range.');
+    }
+    final sameEndpointName = origin.name.trim().toLowerCase() == dest.name.trim().toLowerCase() &&
+        origin.city.trim().toLowerCase() == dest.city.trim().toLowerCase();
+    final sameCoords = (origin.latitude - dest.latitude).abs() < 0.0001 &&
+        (origin.longitude - dest.longitude).abs() < 0.0001;
+    if ((sameEndpointName || sameCoords) && publishDraft.intermediateStop.trim().isEmpty) {
+      throw const InputValidationException(
+        'Pickup and drop-off locations cannot be identical unless an intermediate waypoint is specified.',
+      );
     }
 
     // SRC-009: If a specific vehicle ID was requested, NEVER fall back silently to another vehicle
@@ -1699,12 +1990,14 @@ class RideFlowController extends ChangeNotifier {
       );
     }
 
-    // SRC-020: Strictly validate departure date & departure time before creating an operational ride
-    if (FareCalculator.parseRideDate(publishDraft.date) == null) {
-      throw const InputValidationException('Please enter a valid departure date (e.g., Dec 25, 2026).');
-    }
-    if (FareCalculator.parseTimeMinutes(publishDraft.departureTime) == null) {
-      throw const InputValidationException('Please enter a valid departure time (e.g., 07:30 AM).');
+    // SRC-020: Strictly validate departure date, time, non-past departure, and organiser max advance horizon (default 3 calendar months)
+    final scheduleErr = FareCalculator.validateDepartureSchedule(
+      dateRaw: publishDraft.date,
+      timeRaw: publishDraft.departureTime,
+      maxAdvanceMonths: platformConfig.maxAdvanceBookingMonths,
+    );
+    if (scheduleErr != null) {
+      throw InputValidationException(scheduleErr);
     }
 
     // SRC-014: Strictly reject <= 0 or > vehicle passenger capacity (no silent clamping!)
@@ -1734,18 +2027,20 @@ class RideFlowController extends ChangeNotifier {
       }
     }
 
-    // SRC-006: Prevent overlapping schedule commitments for the same vehicle or driver
+    final routeEst = locationService.estimateRoute(publishDraft.origin, publishDraft.destination);
+
+    // SRC-006: Prevent overlapping schedule commitments (including midnight crossings) for the same vehicle or driver
     final conflict = _findScheduleConflict(
       departureDate: publishDraft.date,
       departureTime: publishDraft.departureTime,
       vehicleId: vehicle.id,
       driverId: drvRec?.driverId ?? '',
+      durationText: routeEst.durationText,
     );
     if (conflict != null) {
       throw StateError(conflict);
     }
 
-    final routeEst = locationService.estimateRoute(publishDraft.origin, publishDraft.destination);
     final driverProfile = drvRec != null
         ? UserProfile(
             id: drvRec.driverId,
@@ -1776,6 +2071,29 @@ class RideFlowController extends ChangeNotifier {
           );
 
     final seatCount = publishDraft.seatsAvailable;
+    // REQ-OWNER-06: Respect vehicle / draft disabled seats when generating India RHD seat layout
+    final effectiveDisabled = (publishDraft.disabledSeatIds.isNotEmpty
+            ? publishDraft.disabledSeatIds
+            : vehicle.disabledSeatIds)
+        .map((e) => e.trim().toUpperCase())
+        .toSet();
+    final List<SeatSlot> finalSeats;
+    if (effectiveDisabled.isEmpty) {
+      finalSeats = defaultSeatLayout(totalPassengerSeats: seatCount, bookedCount: 0);
+    } else {
+      final fullLayout = defaultSeatLayout(totalPassengerSeats: vehicle.totalPassengerSeats, bookedCount: 0);
+      final drvSlots = fullLayout.where((s) => s.status == SeatStatus.driver).toList();
+      final enabledPass = fullLayout
+          .where((s) => s.status != SeatStatus.driver && !effectiveDisabled.contains(s.seatId.toUpperCase()))
+          .toList();
+      if (enabledPass.length < seatCount) {
+        throw InputValidationException(
+          'Enabled seats (${enabledPass.length}) is fewer than offered seats ($seatCount). Re-enable seats or lower seat count.',
+        );
+      }
+      finalSeats = [...drvSlots, ...enabledPass.take(seatCount)];
+    }
+
     final newRide = Ride(
       id: _nextId('ride'),
       publisherId: activePublisherId,
@@ -1803,7 +2121,7 @@ class RideFlowController extends ChangeNotifier {
       pricePerSeat: publishDraft.pricePerSeat,
       totalSeats: seatCount,
       availableSeats: seatCount,
-      seats: defaultSeatLayout(totalPassengerSeats: seatCount, bookedCount: 0),
+      seats: finalSeats,
       status: RideStatus.published, // SRC-001: Published immediately for passenger discovery & booking!
       bookingMode: publishDraft.bookingMode,
       preferences: publishDraft.preferences,
@@ -1821,31 +2139,181 @@ class RideFlowController extends ChangeNotifier {
     return newRide;
   }
 
+  /// SRC-010, SRC-014, SRC-020, SRC-031, SRC-033, REQ-OWNER-11:
+  /// Validates against authoritative live ride state (blocks editing cancelled/completed rides,
+  /// preserves ongoing status & booked seats against stale snapshots, validates positive finite fare,
+  /// enforces advance-date window, and allows safe seat count resizing between bookedCount..vehicleCapacity).
   void updateRide(Ride updated) {
-    // SRC-020: Validate edited schedule
-    if (FareCalculator.parseRideDate(updated.departureDate) == null) {
-      throw const InputValidationException('Please enter a valid departure date.');
+    _requireAuthenticated('edit a ride');
+    final current = findRideById(updated.id);
+    if (current == null) {
+      throw StateError('Ride "${updated.id}" not found.');
     }
-    if (FareCalculator.parseTimeMinutes(updated.departureTime) == null) {
-      throw const InputValidationException('Please enter a valid departure time.');
+    if (current.status == RideStatus.cancelled || current.status == RideStatus.completed) {
+      throw StateError('Cannot edit a ${current.status.code} ride. Republish it as a new ride instead.');
     }
-    // SRC-006: Prevent editing a ride into a schedule overlap with another active ride
-    if (updated.status != RideStatus.cancelled && updated.status != RideStatus.completed) {
-      final conflict = _findScheduleConflict(
-        departureDate: updated.departureDate,
-        departureTime: updated.departureTime,
-        vehicleId: updated.vehicle.id,
-        driverId: updated.assignedDriverId,
-        excludeRideId: updated.id,
+
+    // SRC-031 & SRC-033: Positive finite fare is required on Edit just as on Publish
+    if (!updated.pricePerSeat.isFinite || updated.pricePerSeat <= 0) {
+      throw const InputValidationException('Please enter a valid positive fare per seat in ₹.');
+    }
+
+    // SRC-020: Validate edited departure schedule (date validity, non-past, and max advance horizon)
+    final scheduleChanged = updated.departureDate.trim() != current.departureDate.trim() ||
+        updated.departureTime.trim() != current.departureTime.trim();
+    if (current.status != RideStatus.ongoing || scheduleChanged) {
+      final scheduleErr = FareCalculator.validateDepartureSchedule(
+        dateRaw: updated.departureDate,
+        timeRaw: updated.departureTime,
+        maxAdvanceMonths: platformConfig.maxAdvanceBookingMonths,
       );
-      if (conflict != null) {
-        throw StateError(conflict);
+      if (scheduleErr != null) {
+        throw InputValidationException(scheduleErr);
       }
     }
-    rides = rides.map((r) => r.id == updated.id ? updated : r).toList();
-    _syncRideIntoBookings(updated);
-    _trackBgSync(rfdb.syncPublishedRide(updated));
+
+    // REQ-OWNER-11 & SRC-014: Safely resize offered seat inventory without dropping booked seats
+    final liveVehicle = vehicles.where((v) => v.id == current.vehicle.id).firstOrNull ?? current.vehicle;
+    final maxVehicleSeats = liveVehicle.totalPassengerSeats;
+    final requestedTotalSeats = updated.totalSeats;
+    final bookedSeats = current.seats.where((s) => s.status == SeatStatus.booked).toList();
+    final activeBookedIds = {
+      ...bookedSeats.map((s) => s.seatId.toUpperCase()),
+      for (final b in bookings)
+        if (b.rideId == current.id && _isSeatHoldingBookingStatus(b.status))
+          ...b.seatIds.map((s) => s.trim().toUpperCase()),
+    };
+    if (requestedTotalSeats < 1) {
+      throw const InputValidationException('Offered seats must be at least 1.');
+    }
+    if (requestedTotalSeats > maxVehicleSeats) {
+      throw InputValidationException(
+        'Cannot offer $requestedTotalSeats seats on ${liveVehicle.displayName} (max capacity: $maxVehicleSeats).',
+      );
+    }
+    if (requestedTotalSeats < activeBookedIds.length) {
+      throw InputValidationException(
+        'Cannot reduce offered seats to $requestedTotalSeats because ${activeBookedIds.length} seat(s) are already booked.',
+      );
+    }
+
+    // Rebuild seats preserving all booked seats and adjusting available slots to match requestedTotalSeats
+    final fullTemplate = defaultSeatLayout(totalPassengerSeats: maxVehicleSeats, bookedCount: 0);
+    final driverSlots = fullTemplate.where((s) => s.status == SeatStatus.driver).toList();
+    final existingBookedSlots = current.seats
+        .where((s) => s.status == SeatStatus.booked || activeBookedIds.contains(s.seatId.toUpperCase()))
+        .map((s) => SeatSlot(
+              seatId: s.seatId,
+              label: s.label,
+              row: s.row,
+              column: s.column,
+              status: SeatStatus.booked,
+            ))
+        .toList();
+    final bookedIdSet = existingBookedSlots.map((s) => s.seatId.toUpperCase()).toSet();
+    final neededAvailable = requestedTotalSeats - existingBookedSlots.length;
+    final availableCandidates = <SeatSlot>[
+      ...current.seats.where((s) => s.status == SeatStatus.available && !bookedIdSet.contains(s.seatId.toUpperCase())),
+      ...fullTemplate.where(
+        (s) =>
+            s.status != SeatStatus.driver &&
+            !bookedIdSet.contains(s.seatId.toUpperCase()) &&
+            !current.seats.any((cs) => cs.seatId.toUpperCase() == s.seatId.toUpperCase()),
+      ),
+    ];
+    final mergedSeats = <SeatSlot>[
+      ...driverSlots,
+      ...existingBookedSlots,
+      ...availableCandidates.take(neededAvailable),
+    ];
+    final newAvailableCount = mergedSeats.where((s) => s.status == SeatStatus.available).length;
+
+    // SRC-006: Prevent editing a ride into a schedule overlap (including midnight crossings)
+    final conflict = _findScheduleConflict(
+      departureDate: updated.departureDate.trim(),
+      departureTime: updated.departureTime.trim(),
+      vehicleId: current.vehicle.id,
+      driverId: current.assignedDriverId,
+      excludeRideId: current.id,
+      durationText: current.durationText,
+    );
+    if (conflict != null) {
+      throw StateError(conflict);
+    }
+
+    // Never overwrite live lifecycle status/driverPhase/assignedDriverId from a stale UI copy!
+    final mergedRide = current.copyWith(
+      departureDate: updated.departureDate.trim(),
+      departureTime: updated.departureTime.trim(),
+      pricePerSeat: updated.pricePerSeat,
+      bookingMode: updated.bookingMode,
+      tripNote: updated.tripNote,
+      totalSeats: requestedTotalSeats,
+      availableSeats: newAvailableCount,
+      seats: mergedSeats,
+    );
+
+    rides = rides.map((r) => r.id == current.id ? mergedRide : r).toList();
+    _syncRideIntoBookings(mergedRide);
+    _trackBgSync(rfdb.syncPublishedRide(mergedRide));
     notifyListeners();
+  }
+
+  /// REQ-OWNER-10: Pre-fills `publishDraft` from a cancelled ride so the Publisher can republish
+  /// it as a brand-new ride without mutating the cancelled ride or its historical bookings.
+  PublishRideDraft prepareRepublishFromCancelledRide(String rideId) {
+    final source = findRideById(rideId);
+    if (source == null) {
+      throw StateError('Ride "$rideId" not found.');
+    }
+    if (source.status != RideStatus.cancelled) {
+      throw StateError('Only cancelled rides can be republished as a new ride.');
+    }
+    final scheduleOk = FareCalculator.validateDepartureSchedule(
+          dateRaw: source.departureDate,
+          timeRaw: source.departureTime,
+          maxAdvanceMonths: platformConfig.maxAdvanceBookingMonths,
+        ) ==
+        null;
+    final freshDate = scheduleOk
+        ? source.departureDate
+        : _formatDateLabel(DateTime.now().add(const Duration(days: 1)));
+    publishDraft = PublishRideDraft(
+      origin: source.origin,
+      destination: source.destination,
+      intermediateStop: source.intermediateStops.isNotEmpty ? source.intermediateStops.first.name : '',
+      date: freshDate,
+      departureTime: source.departureTime.isNotEmpty ? source.departureTime : '07:30 AM',
+      isRecurring: source.isRecurring,
+      returnTripAvailable: source.returnTripAvailable,
+      seatsAvailable: source.totalSeats.clamp(1, source.vehicle.totalPassengerSeats),
+      pricePerSeat: source.pricePerSeat > 0 ? source.pricePerSeat : 550.0,
+      selectedVehicleId: source.vehicle.id,
+      selectedDriverId: '',
+      preferences: source.preferences,
+      bookingMode: source.bookingMode,
+      tripNote: source.tripNote,
+      disabledSeatIds: source.vehicle.disabledSeatIds,
+    );
+    notifyListeners();
+    return publishDraft;
+  }
+
+  /// REQ-OWNER-10: Directly publishes a fresh new ride cloned from a cancelled ride while keeping
+  /// the cancelled ride and its original bookings/refunds completely unchanged.
+  Future<Ride> republishCancelledRide(
+    String rideId, {
+    String? newDepartureDate,
+    String? newDepartureTime,
+  }) async {
+    final draft = prepareRepublishFromCancelledRide(rideId);
+    publishDraft = draft.copyWith(
+      date: (newDepartureDate != null && newDepartureDate.trim().isNotEmpty) ? newDepartureDate.trim() : draft.date,
+      departureTime: (newDepartureTime != null && newDepartureTime.trim().isNotEmpty)
+          ? newDepartureTime.trim()
+          : draft.departureTime,
+    );
+    return publishRide();
   }
 
   void cancelRide(String rideId, String reason) {
@@ -1874,9 +2342,14 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void completeRide(String rideId) => advanceDriverTripPhase(rideId, DriverTripPhase.tripCompleted);
+  /// SRC-030: Returns `true` only if the ride had an eligible driver, was `ongoing`, and transitioned to `completed`.
+  bool completeRide(String rideId) => advanceDriverTripPhase(rideId, DriverTripPhase.tripCompleted);
 
   // --- Admin Operations, Audit Logs, Disputes & Rules Engine (Section 3.4) ---
+
+  void _requireAdminAction(String actionLabel) {
+    _requireAuthenticated(actionLabel);
+  }
 
   void _appendAudit(String actionTaken, String targetId, String reasonNote) {
     final log = AdminAuditLog(
@@ -1892,6 +2365,7 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void adminApproveDriver(String driverId) {
+    _requireAdminAction('approve a driver');
     drivers = drivers.map((d) {
       if (d.driverId == driverId) {
         final u = d.copyWith(approvalStatus: DriverApprovalStatus.approved, clearRejection: true);
@@ -1903,7 +2377,7 @@ class RideFlowController extends ChangeNotifier {
     _appendAudit('APPROVE_DRIVER', driverId, 'Driving Licence verified & approved.');
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'Driver KYC Approved',
         body: 'Driver $driverId has been approved by Admin and can now toggle shift online.',
         timestamp: 'Just now',
@@ -1915,6 +2389,7 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void adminRejectDriver(String driverId, String reason) {
+    _requireAdminAction('reject a driver');
     drivers = drivers.map((d) {
       if (d.driverId == driverId) {
         final u = d.copyWith(approvalStatus: DriverApprovalStatus.rejected, rejectionReason: reason, isShiftActive: false);
@@ -1926,7 +2401,7 @@ class RideFlowController extends ChangeNotifier {
     _appendAudit('REJECT_DRIVER', driverId, reason);
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'Driver Verification Failed — Fix Required',
         body: 'Driver $driverId rejected ($reason). Please re-upload Driving Licence.',
         timestamp: 'Just now',
@@ -1938,6 +2413,7 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void adminSuspendDriver(String driverId, String reason) {
+    _requireAdminAction('suspend a driver');
     drivers = drivers.map((d) {
       if (d.driverId == driverId) {
         final u = d.copyWith(approvalStatus: DriverApprovalStatus.suspended, rejectionReason: reason, isShiftActive: false);
@@ -1951,6 +2427,7 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void adminApproveVehicle(String vehicleId) {
+    _requireAdminAction('approve a vehicle');
     vehicles = vehicles.map((v) {
       if (v.id == vehicleId) {
         final u = v.copyWith(approvalStatus: VehicleApprovalStatus.approved, clearRejection: true);
@@ -1962,7 +2439,7 @@ class RideFlowController extends ChangeNotifier {
     _appendAudit('APPROVE_VEHICLE', vehicleId, 'RC, Insurance & PUC verified.');
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'Vehicle Added to Active Fleet',
         body: 'Vehicle $vehicleId passed Admin compliance audit and can now be assigned to trips.',
         timestamp: 'Just now',
@@ -1974,6 +2451,7 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void adminRejectVehicle(String vehicleId, String reason) {
+    _requireAdminAction('reject a vehicle');
     vehicles = vehicles.map((v) {
       if (v.id == vehicleId) {
         final u = v.copyWith(approvalStatus: VehicleApprovalStatus.rejected, rejectionReason: reason);
@@ -1985,7 +2463,7 @@ class RideFlowController extends ChangeNotifier {
     _appendAudit('REJECT_VEHICLE', vehicleId, reason);
     notifications = [
       AppNotification(
-        id: 'n_${DateTime.now().millisecondsSinceEpoch % 10000}',
+        id: _nextId('n'),
         title: 'Vehicle Rejected — Resubmit Compliance Docs',
         body: 'Vehicle $vehicleId rejected ($reason). Fix RC/Insurance/PUC and re-submit.',
         timestamp: 'Just now',
@@ -1997,6 +2475,7 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void adminToggleAccountSuspension(String accountId) {
+    _requireAdminAction('suspend or reactivate an account');
     ManagedAccount? target;
     managedAccounts = managedAccounts.map((a) {
       if (a.accountId == accountId) {
@@ -2016,6 +2495,7 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void adminToggleModeratorRole(String accountId) {
+    _requireAdminAction('update moderator permissions');
     ManagedAccount? target;
     managedAccounts = managedAccounts.map((a) {
       if (a.accountId == accountId) {
@@ -2035,6 +2515,7 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void adminResolveIncident(String reportId, String resolutionNote) {
+    _requireAdminAction('resolve a safety incident');
     safetyReports = safetyReports.map((r) {
       if (r.id == reportId) {
         final u = r.copyWith(status: IncidentStatus.resolved);
@@ -2048,6 +2529,7 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void adminApproveManualRefund(String bookingId) {
+    _requireAdminAction('approve a manual refund');
     bookings = bookings.map((b) => b.id == bookingId ? b.copyWith(status: BookingStatus.refunded) : b).toList();
     if (activeBooking?.id == bookingId) {
       activeBooking = activeBooking?.copyWith(status: BookingStatus.refunded);
@@ -2057,11 +2539,14 @@ class RideFlowController extends ChangeNotifier {
   }
 
   void adminUpdatePlatformConfig(PlatformConfig updated) {
-    platformConfig = updated;
+    _requireAdminAction('update platform rules');
+    final clampedMonths = updated.maxAdvanceBookingMonths.clamp(1, 24);
+    final sanitized = updated.copyWith(maxAdvanceBookingMonths: clampedMonths);
+    platformConfig = sanitized;
     _appendAudit(
       'UPDATE_COMMISSION_RULES',
       'platform_config',
-      'Commission ${updated.platformCommissionPercent.toStringAsFixed(1)}%, GST ${updated.gstPercent.toStringAsFixed(1)}%, Base ₹${updated.baseRatePerKmInr.toStringAsFixed(1)}/km, Surge Cap ${updated.surgeCapMultiplier.toStringAsFixed(1)}x',
+      'Commission ${sanitized.platformCommissionPercent.toStringAsFixed(1)}%, GST ${sanitized.gstPercent.toStringAsFixed(1)}%, Base ₹${sanitized.baseRatePerKmInr.toStringAsFixed(1)}/km, Surge Cap ${sanitized.surgeCapMultiplier.toStringAsFixed(1)}x, Max Advance ${sanitized.maxAdvanceBookingMonths} mo',
     );
     notifyListeners();
   }
@@ -2132,10 +2617,16 @@ class RideFlowController extends ChangeNotifier {
 
   Future<void> openAppLocationSettings() => locationService.openAppLocationSettings();
 
+  /// SRC-041: Properly swaps origin & destination even when one side is null (explicitly clearing the other).
   void swapOriginAndDestination() {
     final oldOrigin = searchQuery.origin;
     final oldDest = searchQuery.destination;
-    searchQuery = searchQuery.copyWith(origin: oldDest, destination: oldOrigin);
+    searchQuery = searchQuery.copyWith(
+      origin: oldDest,
+      destination: oldOrigin,
+      clearOrigin: oldDest == null,
+      clearDestination: oldOrigin == null,
+    );
     notifyListeners();
   }
 
@@ -2232,8 +2723,21 @@ class RideFlowController extends ChangeNotifier {
         status == BookingStatus.completed;
   }
 
+  /// SRC-004 & SRC-021: Never frees a seat that is actively held by another seat-holding booking,
+  /// and synchronizes updated ride seat inventory back into all bookings for that ride.
   void _releaseSeatsForBooking(Booking bk) {
-    final toRelease = bk.seatIds.map((s) => s.trim().toUpperCase()).toSet();
+    final stillHeldByOthers = <String>{
+      for (final other in bookings)
+        if (other.id != bk.id && other.rideId == bk.rideId && _isSeatHoldingBookingStatus(other.status))
+          ...other.seatIds.map((s) => s.trim().toUpperCase()),
+    };
+    final toRelease = bk.seatIds
+        .map((s) => s.trim().toUpperCase())
+        .where((s) => !stillHeldByOthers.contains(s))
+        .toSet();
+    if (toRelease.isEmpty) return;
+
+    Ride? updatedRide;
     rides = rides.map((r) {
       if (r.id != bk.rideId) return r;
       final updatedSeats = r.seats.map((slot) {
@@ -2249,8 +2753,12 @@ class RideFlowController extends ChangeNotifier {
         return slot;
       }).toList();
       final availCount = updatedSeats.where((s) => s.status == SeatStatus.available).length;
-      return r.copyWith(seats: updatedSeats, availableSeats: availCount);
+      updatedRide = r.copyWith(seats: updatedSeats, availableSeats: availCount);
+      return updatedRide!;
     }).toList();
+    if (updatedRide != null) {
+      _syncRideIntoBookings(updatedRide!);
+    }
   }
 
   Future<Booking> createBooking({
@@ -2259,6 +2767,11 @@ class RideFlowController extends ChangeNotifier {
     required String pickupNote,
     required String messageToDriver,
   }) async {
+    _requireAuthenticated('book a ride');
+    // SRC-035 (QA-DEC-20261225-PUBLISHER-BOOK-001): Block booking while in active Publisher role.
+    if (activeRole == UserRole.publisher) {
+      throw StateError('Publisher role cannot book seats. Switch to Passenger role to book this ride.');
+    }
     final ride = findRideById(rideId);
     if (ride == null) {
       throw StateError('Ride "$rideId" not found.');
@@ -2328,6 +2841,8 @@ class RideFlowController extends ChangeNotifier {
       availableSeats: updatedSeats.where((s) => s.status == SeatStatus.available).length,
     );
     rides = rides.map((r) => r.id == ride.id ? updatedRide : r).toList();
+    // SRC-021: Synchronize updated seat availability into existing bookings for this ride as well
+    _syncRideIntoBookings(updatedRide);
     selectedSeatIds = selectedSeatIds.where((s) => !uniqueChosen.contains(s.toUpperCase())).toSet();
 
     final booking = Booking(
@@ -2357,25 +2872,55 @@ class RideFlowController extends ChangeNotifier {
     return booking;
   }
 
-  void approveBooking(String bookingId) {
-    bookings = bookings.map((b) => b.id == bookingId ? b.copyWith(status: BookingStatus.confirmed) : b).toList();
+  /// SRC-004 & SRC-010: Only pending bookings on an open ride without conflicting seat claims can be approved.
+  bool approveBooking(String bookingId) {
+    final target = bookings.where((b) => b.id == bookingId).firstOrNull;
+    if (target == null || target.status != BookingStatus.pendingPayment) {
+      return false;
+    }
+    final parentRide = findRideById(target.rideId);
+    if (parentRide == null ||
+        (parentRide.status != RideStatus.published && parentRide.status != RideStatus.ongoing)) {
+      return false;
+    }
+    final targetSeats = target.seatIds.map((s) => s.trim().toUpperCase()).toSet();
+    final conflictingHolder = bookings.any((other) {
+      if (other.id == target.id || other.rideId != target.rideId) return false;
+      if (!_isSeatHoldingBookingStatus(other.status)) return false;
+      return other.seatIds.any((s) => targetSeats.contains(s.trim().toUpperCase()));
+    });
+    if (conflictingHolder) {
+      return false;
+    }
+    bookings = bookings
+        .map((b) => b.id == bookingId ? b.copyWith(status: BookingStatus.confirmed, ride: parentRide) : b)
+        .toList();
     if (activeBooking?.id == bookingId) {
-      activeBooking = activeBooking?.copyWith(status: BookingStatus.confirmed);
+      activeBooking = activeBooking?.copyWith(status: BookingStatus.confirmed, ride: parentRide);
+    }
+    final confirmed = bookings.where((b) => b.id == bookingId).firstOrNull;
+    if (confirmed != null) {
+      _trackBgSync(rfdb.syncBooking(confirmed));
     }
     notifyListeners();
+    return true;
   }
 
-  void declineBooking(String bookingId) {
+  /// SRC-004: Only pending bookings can be declined; repeated/stale declines on already-declined
+  /// or cancelled bookings are ignored and NEVER release another booking's seats.
+  bool declineBooking(String bookingId) {
     final target = bookings.where((b) => b.id == bookingId).firstOrNull;
+    if (target == null || target.status != BookingStatus.pendingPayment) {
+      return false;
+    }
     bookings = bookings.map((b) => b.id == bookingId ? b.copyWith(status: BookingStatus.declined) : b).toList();
     // SRC-013: Keep activeBooking status strictly synchronized with bookings list
     if (activeBooking?.id == bookingId) {
       activeBooking = activeBooking?.copyWith(status: BookingStatus.declined);
     }
-    if (target != null) {
-      _releaseSeatsForBooking(target);
-    }
+    _releaseSeatsForBooking(target);
     notifyListeners();
+    return true;
   }
 
   void setPaymentMethod(PaymentMethodType method) {
@@ -2577,15 +3122,21 @@ class RideFlowController extends ChangeNotifier {
 
   List<ChatMessage> messagesForThread(String threadId) => messagesByThread[threadId] ?? [];
 
+  /// SRC-028: Rejects empty/blank participantId or participantName instead of creating broken threads.
   ChatThread openOrCreateThread(String participantId, String participantName, String rideSummary) {
-    final existing = chatThreads.where((t) => t.participantId == participantId).firstOrNull;
+    final cleanId = participantId.trim();
+    final cleanName = participantName.trim();
+    if (cleanId.isEmpty || cleanName.isEmpty) {
+      throw const InputValidationException('Valid participant ID and name are required to start a chat.');
+    }
+    final existing = chatThreads.where((t) => t.participantId == cleanId).firstOrNull;
     if (existing != null) return existing;
-    final parts = participantName.split(' ').where((p) => p.isNotEmpty).toList();
+    final parts = cleanName.split(' ').where((p) => p.isNotEmpty).toList();
     final initials = parts.map((e) => e[0]).take(2).join().toUpperCase();
     final created = ChatThread(
       id: _nextId('th'),
-      participantId: participantId,
-      participantName: '$participantName (Masked)',
+      participantId: cleanId,
+      participantName: '$cleanName (Masked)',
       participantInitials: initials.isEmpty ? 'RF' : initials,
       rideSummary: rideSummary,
       lastMessage: 'Masked chat channel active',
@@ -2596,8 +3147,9 @@ class RideFlowController extends ChangeNotifier {
     return created;
   }
 
-  /// SRC-028: Rejects messages targeting a nonexistent chat thread without creating orphan content.
+  /// SRC-028 & SRC-037: Rejects messages when unauthenticated or targeting a nonexistent chat thread.
   bool sendMessage(String threadId, String content) {
+    if (!isAuthenticated || currentUser.id.trim().isEmpty) return false;
     if (content.trim().isEmpty) return false;
     if (!chatThreads.any((t) => t.id == threadId)) return false;
     final msg = ChatMessage(
@@ -2615,7 +3167,7 @@ class RideFlowController extends ChangeNotifier {
     chatThreads = chatThreads
         .map((t) => t.id == threadId ? t.copyWith(lastMessage: content.trim(), lastTimestamp: 'Now', unreadCount: 0) : t)
         .toList();
-    rfdb.syncChatMessage(threadId, msg);
+    _trackBgSync(rfdb.syncChatMessage(threadId, msg));
     notifyListeners();
     return true;
   }
@@ -2653,9 +3205,20 @@ class RideFlowController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// SRC-037, SRC-038 & SRC-048: Enforces authentication + strict name/email/phone validation before saving profile.
   Future<void> updateProfile(UserProfile updated) async {
+    _requireAuthenticated('update profile');
+    final nameErr = Validators.validateName(updated.fullName, fieldLabel: 'Full name');
+    if (nameErr != null) throw InputValidationException(nameErr);
+
+    final emailErr = Validators.validateEmail(updated.email);
+    if (emailErr != null) throw InputValidationException(emailErr);
+
+    final phoneErr = Validators.validateIndianMobile(updated.phone);
+    if (phoneErr != null) throw InputValidationException(phoneErr);
+
     final normalizedEmail = Validators.normalizeEmail(updated.email);
-    final canonicalPhone = Validators.normalizeIndianMobile(updated.phone) ?? updated.phone.trim();
+    final canonicalPhone = Validators.normalizeIndianMobile(updated.phone)!;
     final cleaned = updated.copyWith(
       firstName: updated.firstName.trim(),
       lastName: updated.lastName.trim(),
@@ -2665,11 +3228,27 @@ class RideFlowController extends ChangeNotifier {
     );
     await rfdb.syncUserProfile(cleaned);
     currentUser = cleaned;
+    if (quickLoginUser != null && quickLoginUser!.id == cleaned.id) {
+      quickLoginUser = cleaned;
+    }
     notifyListeners();
   }
 
+  /// SRC-040: Requires a non-empty assigned driver target (blocks reviewing driverless rides with empty targetUserId).
   void submitReview({required int rating, required List<String> tags, required String comment, String? privateNote}) {
-    final targetId = activeBooking?.ride.assignedDriverId ?? activeDriver?.driverId ?? 'driver';
+    _requireAuthenticated('submit a review');
+    final String targetId;
+    if (activeBooking != null) {
+      targetId = activeBooking!.ride.assignedDriverId.trim();
+      if (targetId.isEmpty) {
+        throw StateError('Cannot submit a driver review until a driver is assigned to this ride.');
+      }
+    } else {
+      targetId = (activeDriver?.driverId ?? '').trim();
+      if (targetId.isEmpty) {
+        throw StateError('No assigned driver found to review.');
+      }
+    }
     final rev = Review(
       id: _nextId('rev'),
       targetUserId: targetId,
@@ -2682,7 +3261,7 @@ class RideFlowController extends ChangeNotifier {
       privateNote: privateNote?.trim().isEmpty == true ? null : privateNote?.trim(),
     );
     reviews = [rev, ...reviews];
-    rfdb.syncReview(rev);
+    _trackBgSync(rfdb.syncReview(rev));
     notifyListeners();
   }
 

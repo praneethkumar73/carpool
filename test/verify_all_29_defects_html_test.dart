@@ -34,6 +34,16 @@ class _PassingOcr extends KycDocumentOcrService {
 
 RideFlowController _publisherFixture({int seats = 4, bool addDriver = true}) {
   final ctrl = RideFlowController(kycOcrService: _PassingOcr(), autoLoadSession: false);
+  ctrl.isAuthenticated = true;
+  ctrl.currentUser = const UserProfile(
+    id: 'u_v29_pub',
+    firstName: 'Prem',
+    lastName: 'Kumar',
+    email: 'prem@rideflow.in',
+    phone: '+919876543210',
+    city: 'Hyderabad',
+    role: UserRole.publisher,
+  );
   ctrl.activeRole = UserRole.publisher;
   ctrl.createPublisherAccount(
     companyName: 'Deccan Fleet',
@@ -128,21 +138,22 @@ void main() {
 
   test('SRC-002: Global min/max fare bounds intentionally removed; route-specific positive fares accepted and <= 0 rejected', () async {
     final ctrl = _publisherFixture(addDriver: false);
-    ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 20, 2026', pricePerSeat: 120));
+    ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 10, 2027', pricePerSeat: 120));
     final low = await ctrl.publishRide();
     expect(low.pricePerSeat, 120);
 
-    ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 21, 2026', pricePerSeat: 3500));
+    ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 11, 2027', pricePerSeat: 3500));
     final high = await ctrl.publishRide();
     expect(high.pricePerSeat, 3500);
 
-    ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 22, 2026', pricePerSeat: 0));
+    ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 12, 2027', pricePerSeat: 0));
     await expectLater(() => ctrl.publishRide(), throwsA(isA<InputValidationException>()));
   });
 
   test('SRC-003: Calling local simulated payment twice for same booking creates ONLY ONE ledger entry', () async {
     final ctrl = _publisherFixture();
     final ride = await ctrl.publishRide();
+    ctrl.activeRole = UserRole.passenger;
     final bk = await ctrl.createBooking(rideId: ride.id, seatIds: ['P1'], pickupNote: '', messageToDriver: '');
 
     final p1 = await ctrl.processPayment(bookingId: bk.id);
@@ -156,6 +167,7 @@ void main() {
     final ctrl = _publisherFixture(seats: 4);
     ctrl.updatePublishDraft((d) => d.copyWith(seatsAvailable: 2));
     final ride = await ctrl.publishRide();
+    ctrl.activeRole = UserRole.passenger;
 
     await expectLater(() => ctrl.createBooking(rideId: ride.id, seatIds: ['Z9'], pickupNote: '', messageToDriver: ''), throwsA(isA<InputValidationException>()));
     await expectLater(() => ctrl.createBooking(rideId: ride.id, seatIds: ['D'], pickupNote: '', messageToDriver: ''), throwsA(isA<InputValidationException>()));
@@ -359,6 +371,7 @@ void main() {
   test('SRC-013: Declining a booking updates BOTH bookings list and activeBooking', () async {
     final ctrl = _publisherFixture();
     final r = await ctrl.publishRide();
+    ctrl.activeRole = UserRole.passenger;
     final bk = await ctrl.createBooking(rideId: r.id, seatIds: ['P1'], pickupNote: '', messageToDriver: '');
     ctrl.declineBooking(bk.id);
     expect(ctrl.bookings.firstWhere((b) => b.id == bk.id).status, BookingStatus.declined);
@@ -483,6 +496,7 @@ void main() {
   test('SRC-019: Cancelled, completed, and draft journeys reject new bookings', () async {
     final ctrl = _publisherFixture();
     final r = await ctrl.publishRide();
+    ctrl.activeRole = UserRole.passenger;
     for (final status in [RideStatus.cancelled, RideStatus.completed, RideStatus.draft]) {
       ctrl.rides[0] = r.copyWith(status: status);
       await expectLater(
@@ -523,6 +537,7 @@ void main() {
       isShiftActive: true,
     ));
     final r = await ctrl.publishRide();
+    ctrl.activeRole = UserRole.passenger;
     final bk = await ctrl.createBooking(rideId: r.id, seatIds: ['P1'], pickupNote: '', messageToDriver: '');
     ctrl.approveBooking(bk.id);
 
@@ -548,10 +563,22 @@ void main() {
     expect(next.length, 2);
   });
 
-  testWidgets('SRC-023: PassengerCountScreen and PublishRideStep1Screen pass 360x640 at 200% text scale', (tester) async {
-    for (final screen in const [PassengerCountScreen(), PublishRideStep1Screen()]) {
-      tester.view.physicalSize = const Size(360, 640);
+  testWidgets('SRC-023: PassengerCountScreen and PublishRideStep1Screen pass 360x640 at 200% text scale, 640x360 landscape, and SearchLocationsScreen passes 360x640 with 300px keyboard inset', (tester) async {
+    Future<void> checkNoOverflow({
+      required Widget screen,
+      required Size size,
+      double textScale = 1.0,
+      double keyboardBottomInset = 0.0,
+      bool tapTextField = false,
+      String? label,
+    }) async {
+      tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1.0;
+      if (keyboardBottomInset > 0) {
+        tester.view.viewInsets = FakeViewPadding(bottom: keyboardBottomInset);
+      } else {
+        tester.view.viewInsets = FakeViewPadding.zero;
+      }
       addTearDown(tester.view.reset);
 
       final errors = <FlutterErrorDetails>[];
@@ -559,12 +586,16 @@ void main() {
       FlutterError.onError = (d) => errors.add(d);
       addTearDown(() => FlutterError.onError = prev);
 
+      final ctrl = _publisherFixture();
+      ctrl.locationPermission = LocationPermissionState.denied;
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [rideFlowProvider.overrideWith((_) => _publisherFixture())],
+          overrides: [rideFlowProvider.overrideWith((_) => ctrl)],
           child: MaterialApp(
             builder: (ctx, child) => MediaQuery(
-              data: MediaQuery.of(ctx).copyWith(textScaler: const TextScaler.linear(2.0)),
+              data: MediaQuery.of(ctx).copyWith(
+                textScaler: TextScaler.linear(textScale),
+              ),
               child: child!,
             ),
             home: screen,
@@ -572,8 +603,59 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(errors.where((e) => e.toString().contains('overflowed')), isEmpty);
+
+      if (tapTextField) {
+        final field = find.byType(TextField).first;
+        await tester.tap(field);
+        await tester.enterText(field, 'Hyd');
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+      }
+
+      final overflows = errors.where((e) => e.toString().contains('overflowed')).toList();
+      expect(overflows, isEmpty, reason: 'Overflow on $label: $overflows');
     }
+
+    // 200% text scale at 360x640
+    await checkNoOverflow(
+      screen: const PassengerCountScreen(),
+      size: const Size(360, 640),
+      textScale: 2.0,
+      label: 'PassengerCountScreen 360x640 @200%',
+    );
+    await checkNoOverflow(
+      screen: const PublishRideStep1Screen(),
+      size: const Size(360, 640),
+      textScale: 2.0,
+      label: 'PublishRideStep1Screen 360x640 @200%',
+    );
+
+    // Extension 1: Passenger Count in landscape (640x360)
+    await checkNoOverflow(
+      screen: const PassengerCountScreen(),
+      size: const Size(640, 360),
+      label: 'PassengerCountScreen 640x360 landscape',
+    );
+    // Extension 2: Publish Ride Step 1 in landscape (640x360)
+    await checkNoOverflow(
+      screen: const PublishRideStep1Screen(),
+      size: const Size(640, 360),
+      label: 'PublishRideStep1Screen 640x360 landscape',
+    );
+    // Extension 3: Search Locations at 360x640 with 300px keyboard inset and focused search field
+    await checkNoOverflow(
+      screen: const SearchLocationsScreen(),
+      size: const Size(360, 640),
+      keyboardBottomInset: 300.0,
+      tapTextField: true,
+      label: 'SearchLocationsScreen 360x640 + 300px keyboard',
+    );
+    // Bonus: Search Locations in landscape (640x360)
+    await checkNoOverflow(
+      screen: const SearchLocationsScreen(),
+      size: const Size(640, 360),
+      label: 'SearchLocationsScreen 640x360 landscape',
+    );
   });
 
   testWidgets('SRC-024 & SRC-025: All 6 audited screens pass labeledTapTargetGuideline and androidTapTargetGuideline', (tester) async {

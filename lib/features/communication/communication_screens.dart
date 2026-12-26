@@ -132,7 +132,7 @@ class _ChatConversationScreenState extends ConsumerState<ChatConversationScreen>
       appBar: AppBar(
         backgroundColor: RideFlowColors.surface,
         elevation: 0,
-        leading: IconButton(icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18), onPressed: () => context.pop()),
+        leading: IconButton(icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18), onPressed: () => safePopOrGo(context, fallback: '/chat')),
         titleSpacing: 0,
         title: Row(
           children: [

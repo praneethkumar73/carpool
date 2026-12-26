@@ -1,6 +1,33 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../models/rideflow_models.dart';
+import '../state/rideflow_controller.dart';
 import 'rideflow_theme.dart';
+
+/// SRC-047: Safely pops the current route if a back stack exists; otherwise falls back to
+/// the active role home (or `/login` when unauthenticated) instead of throwing `GoError`.
+void safePopOrGo(BuildContext context, {String? fallback}) {
+  final router = GoRouter.maybeOf(context);
+  if (router != null) {
+    if (router.canPop()) {
+      router.pop();
+      return;
+    }
+    String target = fallback ?? '/home';
+    if (fallback == null) {
+      try {
+        final ctrl = ProviderScope.containerOf(context, listen: false).read(rideFlowProvider);
+        target = ctrl.isAuthenticated ? ctrl.routeForRole(ctrl.activeRole) : '/login';
+      } catch (_) {
+        target = '/home';
+      }
+    }
+    router.go(target);
+    return;
+  }
+  Navigator.of(context).maybePop();
+}
 
 enum RideFlowButtonStyle { royalBlue, deepNavy, emerald, dangerRed }
 
@@ -92,7 +119,13 @@ class RideFlowAppBar extends StatelessWidget implements PreferredSizeWidget {
           ? IconButton(
               tooltip: isClose ? 'Close' : 'Back',
               icon: Icon(isClose ? Icons.close : Icons.arrow_back_ios_new_rounded, size: 20),
-              onPressed: onBack,
+              onPressed: () {
+                try {
+                  onBack!();
+                } on GoError {
+                  safePopOrGo(context);
+                }
+              },
             )
           : null,
       title: MediaQuery.withClampedTextScaling(
@@ -150,8 +183,9 @@ class RideFlowPrimaryButton extends StatelessWidget {
 
     return SizedBox(
       width: double.infinity,
-      height: 52,
-      child: ElevatedButton(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 52),
+        child: ElevatedButton(
         onPressed: onPressed,
         style: ElevatedButton.styleFrom(
           backgroundColor: bg,
@@ -159,7 +193,7 @@ class RideFlowPrimaryButton extends StatelessWidget {
           disabledBackgroundColor: RideFlowColors.border,
           disabledForegroundColor: RideFlowColors.textMuted,
           elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         ),
         child: Row(
@@ -180,6 +214,7 @@ class RideFlowPrimaryButton extends StatelessWidget {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -203,32 +238,34 @@ class RideFlowOutlinedButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       width: double.infinity,
-      height: 50,
-      child: OutlinedButton(
-        onPressed: onPressed,
-        style: OutlinedButton.styleFrom(
-          foregroundColor: textColor ?? RideFlowColors.textPrimary,
-          side: const BorderSide(color: RideFlowColors.border),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 16),
-              const SizedBox(width: 6),
-            ],
-            Flexible(
-              child: Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 50),
+        child: OutlinedButton(
+          onPressed: onPressed,
+          style: OutlinedButton.styleFrom(
+            foregroundColor: textColor ?? RideFlowColors.textPrimary,
+            side: const BorderSide(color: RideFlowColors.border),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 16),
+                const SizedBox(width: 6),
+              ],
+              Flexible(
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -694,30 +731,33 @@ class RoleSwitcherPill extends StatelessWidget {
                   color: darkHeader ? Colors.white.withValues(alpha: 0.25) : RideFlowColors.softBlueBorder,
                 ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    iconForRole(activeRole),
-                    size: 14,
-                    color: darkHeader ? Colors.white : RideFlowColors.royalBlue,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    activeRole.label,
-                    style: TextStyle(
-                      color: darkHeader ? Colors.white : RideFlowColors.royalBlueDark,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
+              child: MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.15,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      iconForRole(activeRole),
+                      size: 14,
+                      color: darkHeader ? Colors.white : RideFlowColors.royalBlue,
                     ),
-                  ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 16,
-                    color: darkHeader ? Colors.white : RideFlowColors.royalBlue,
-                  ),
-                ],
+                    const SizedBox(width: 5),
+                    Text(
+                      activeRole.label,
+                      style: TextStyle(
+                        color: darkHeader ? Colors.white : RideFlowColors.royalBlueDark,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 16,
+                      color: darkHeader ? Colors.white : RideFlowColors.royalBlue,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

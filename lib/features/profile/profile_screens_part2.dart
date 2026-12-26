@@ -438,8 +438,18 @@ class SettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  bool _push = true;
-  bool _offers = false;
+  void _showInfoDialog(String title, String body) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+        content: Text(body, style: const TextStyle(height: 1.4)),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -458,16 +468,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   child: Column(
                     children: [
                       SwitchListTile(
-                        value: _push,
-                        onChanged: (v) => setState(() => _push = v),
+                        value: ctrl.pushNotificationsEnabled,
+                        onChanged: (v) => ctrl.setPushNotificationsEnabled(v),
                         contentPadding: EdgeInsets.zero,
                         secondary: const Icon(Icons.notifications_outlined, color: RideFlowColors.royalBlue),
                         title: const Text('Push Notifications', style: TextStyle(fontWeight: FontWeight.w600)),
                       ),
                       const Divider(),
                       SwitchListTile(
-                        value: _offers,
-                        onChanged: (v) => setState(() => _offers = v),
+                        value: ctrl.tripOffersEnabled,
+                        onChanged: (v) => ctrl.setTripOffersEnabled(v),
                         contentPadding: EdgeInsets.zero,
                         secondary: const Icon(Icons.campaign_outlined, color: RideFlowColors.royalBlue),
                         title: const Text('Trip Offers & Updates', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -503,11 +513,39 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                 ],
                 const SizedBox(height: 10),
-                _SettingRow(Icons.lock_outline, 'Privacy', 'Manage permissions & location sharing'),
+                _SettingRow(
+                  Icons.lock_outline,
+                  'Privacy',
+                  'Manage permissions & location sharing',
+                  onTap: () => _showInfoDialog(
+                    'Privacy & Location Sharing',
+                    'Live location sharing is currently ${ctrl.liveLocationShared ? "ENABLED" : "DISABLED"}. '
+                    'Your Driving Licence, Aadhaar, and RC documents are AES-256-GCM encrypted before upload and never exposed publicly.',
+                  ),
+                ),
                 const SizedBox(height: 10),
-                _SettingRow(Icons.language, 'Language', 'English (India) • ₹ INR'),
+                _SettingRow(
+                  Icons.language,
+                  'Language',
+                  'English (India) • ₹ INR',
+                  onTap: () => _showInfoDialog(
+                    'Language & Currency',
+                    'Active Region: India\nLanguage: English (India)\nCurrency: Indian Rupee (₹ INR)',
+                  ),
+                ),
                 const SizedBox(height: 10),
-                _SettingRow(Icons.description_outlined, 'Terms & Legal', 'RideFlow India v1.0.0'),
+                _SettingRow(
+                  Icons.description_outlined,
+                  'Terms & Legal',
+                  'RideFlow India v1.0.0',
+                  onTap: () => _showInfoDialog(
+                    'Terms & Legal',
+                    'RideFlow India v1.0.0\n\n'
+                    '• All Drivers and Vehicles require Admin compliance approval.\n'
+                    '• 3-Tier Cancellation Policy applies (>24h: 100%, 4–24h: 50%, <4h: 0%; Driver/Admin cancellation: 100%).\n'
+                    '• Support: reneu.ev@gmail.com',
+                  ),
+                ),
                 const SizedBox(height: 18),
                 RideFlowOutlinedButton(
                   text: 'Log Out',

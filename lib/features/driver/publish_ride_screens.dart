@@ -292,13 +292,21 @@ class _PublishRideStep2ScreenState extends ConsumerState<PublishRideStep2Screen>
   Future<void> _openCalendarPicker() async {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final initial = _selectedDate.isBefore(today) ? today : _selectedDate;
+    final maxMonths = ref.read(rideFlowProvider).platformConfig.maxAdvanceBookingMonths;
+    final lastDate = FareCalculator.addCalendarMonths(today, maxMonths);
+    // SRC-020: Gracefully clamp both past and far-future stale drafts into [today, lastDate]
+    DateTime initial = _selectedDate;
+    if (initial.isBefore(today)) {
+      initial = today;
+    } else if (initial.isAfter(lastDate)) {
+      initial = lastDate;
+    }
     final picked = await showDatePicker(
       context: context,
       initialDate: initial,
       firstDate: today,
-      lastDate: today.add(const Duration(days: 180)),
-      helpText: 'Select Ride Departure Date',
+      lastDate: lastDate,
+      helpText: 'Select Departure Date (up to $maxMonths months ahead)',
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(
@@ -445,9 +453,21 @@ class _PublishRideStep2ScreenState extends ConsumerState<PublishRideStep2Screen>
                 text: 'Next',
                 style: RideFlowButtonStyle.deepNavy,
                 onPressed: () {
-                  ref.read(rideFlowProvider).updatePublishDraft((d) => d.copyWith(
-                        date: _dateCtrl.text,
-                        departureTime: _timeCtrl.text,
+                  final ctrl = ref.read(rideFlowProvider);
+                  final schedErr = FareCalculator.validateDepartureSchedule(
+                    dateRaw: _dateCtrl.text,
+                    timeRaw: _timeCtrl.text,
+                    maxAdvanceMonths: ctrl.platformConfig.maxAdvanceBookingMonths,
+                  );
+                  if (schedErr != null) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(schedErr), backgroundColor: RideFlowColors.dangerRed),
+                    );
+                    return;
+                  }
+                  ctrl.updatePublishDraft((d) => d.copyWith(
+                        date: _dateCtrl.text.trim(),
+                        departureTime: _timeCtrl.text.trim(),
                         isRecurring: _recurring,
                         returnTripAvailable: _returnTrip,
                       ));
@@ -472,6 +492,7 @@ class PublishRideStep3Screen extends ConsumerStatefulWidget {
 
 class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen> {
   late int _seats;
+  late Set<String> _disabledSeats;
   late final TextEditingController _priceCtrl;
   String? _priceError;
 
@@ -480,8 +501,10 @@ class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen>
   @override
   void initState() {
     super.initState();
-    final d = ref.read(rideFlowProvider).publishDraft;
+    final ctrl = ref.read(rideFlowProvider);
+    final d = ctrl.publishDraft;
     _seats = d.seatsAvailable;
+    _disabledSeats = d.disabledSeatIds.map((e) => e.toUpperCase()).toSet();
     final initialPrice = d.pricePerSeat > 0 ? d.pricePerSeat : 550.0;
     _priceCtrl = TextEditingController(
       text: initialPrice == initialPrice.roundToDouble()
@@ -504,7 +527,21 @@ class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen>
 
   @override
   Widget build(BuildContext context) {
+    final ctrl = ref.watch(rideFlowProvider);
     final parsed = _parsedPrice();
+    // SRC-014: Support 6- and 7-seater vehicles dynamically instead of capping seat selector at 5!
+    final selectedVeh = ctrl.approvedVehicles.where((v) => v.id == ctrl.publishDraft.selectedVehicleId).firstOrNull;
+    final maxFleetSeats = ctrl.approvedVehicles.fold<int>(
+      5,
+      (best, v) => v.totalPassengerSeats > best ? v.totalPassengerSeats : best,
+    );
+    final maxSeatChoices = (selectedVeh?.totalPassengerSeats ?? maxFleetSeats).clamp(1, 7);
+    final displaySeats = _seats.clamp(1, maxSeatChoices);
+    final previewLayout = defaultSeatLayout(totalPassengerSeats: maxSeatChoices, bookedCount: 0);
+    final enabledSeatIds = previewLayout
+        .where((s) => s.status != SeatStatus.driver && !_disabledSeats.contains(s.seatId.toUpperCase()))
+        .map((s) => s.seatId)
+        .toSet();
 
     return Scaffold(
       backgroundColor: RideFlowColors.surface,
@@ -515,19 +552,19 @@ class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen>
             child: ListView(
               padding: const EdgeInsets.all(20),
               children: [
-                const Text('Seats Available', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                Text('Seats Available (1–$maxSeatChoices)', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 12),
                 Row(
-                  children: List.generate(5, (i) {
+                  children: List.generate(maxSeatChoices, (i) {
                     final num = i + 1;
-                    final active = num == _seats;
+                    final active = num == displaySeats;
                     return Expanded(
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 3),
                         child: GestureDetector(
                           onTap: () => setState(() => _seats = num),
                           child: Container(
-                            height: 54,
+                            height: 50,
                             alignment: Alignment.center,
                             decoration: BoxDecoration(
                               color: active ? RideFlowColors.softBlueTint : Colors.white,
@@ -536,7 +573,7 @@ class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen>
                             ),
                             child: Text(
                               '$num',
-                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: active ? RideFlowColors.royalBlue : RideFlowColors.textPrimary),
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: active ? RideFlowColors.royalBlue : RideFlowColors.textPrimary),
                             ),
                           ),
                         ),
@@ -544,7 +581,46 @@ class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen>
                     );
                   }),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 18),
+                // REQ-OWNER-06 & SRC-032: Interactive India RHD seat-map configuration
+                RideFlowCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Cabin Seat Layout (India RHD)', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Driver sits on the right (DRV). Tap passenger seats below to enable (blue) or block for this trip.',
+                        style: TextStyle(fontSize: 11, color: RideFlowColors.textSecondary),
+                      ),
+                      const SizedBox(height: 12),
+                      Center(
+                        child: TopDownSeatSelector(
+                          seats: previewLayout,
+                          selectedSeatIds: enabledSeatIds,
+                          onToggleSeat: (seatId) {
+                            final key = seatId.toUpperCase();
+                            setState(() {
+                              if (_disabledSeats.contains(key)) {
+                                _disabledSeats.remove(key);
+                              } else if (enabledSeatIds.length > 1) {
+                                _disabledSeats.add(key);
+                              }
+                              final newEnabledCount = previewLayout
+                                  .where((s) => s.status != SeatStatus.driver && !_disabledSeats.contains(s.seatId.toUpperCase()))
+                                  .length;
+                              if (_seats > newEnabledCount) {
+                                _seats = newEnabledCount;
+                              }
+                            });
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
                 Row(
                   children: [
                     const Expanded(
@@ -621,7 +697,11 @@ class _PublishRideStep3ScreenState extends ConsumerState<PublishRideStep3Screen>
                     setState(() => _priceError = 'Please enter a valid fare greater than ₹0.');
                     return;
                   }
-                  ref.read(rideFlowProvider).updatePublishDraft((d) => d.copyWith(seatsAvailable: _seats, pricePerSeat: p));
+                  ref.read(rideFlowProvider).updatePublishDraft((d) => d.copyWith(
+                        seatsAvailable: displaySeats,
+                        pricePerSeat: p,
+                        disabledSeatIds: _disabledSeats.toList(),
+                      ));
                   context.push('/publish/step4');
                 },
               ),

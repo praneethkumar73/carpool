@@ -15,8 +15,8 @@ import 'package:carpool/features/profile/profile_screens_part2.dart';
 import 'package:carpool/features/search/search_screens_part1.dart';
 import 'package:carpool/features/search/search_screens_part2.dart';
 
-Future<void> _pumpNarrowScreen(WidgetTester tester, Widget screen, String label) async {
-  tester.view.physicalSize = const Size(360, 640);
+Future<void> _pumpScreenAtSize(WidgetTester tester, Widget screen, String label, Size size) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(() {
     tester.view.resetPhysicalSize();
@@ -121,7 +121,10 @@ void main() {
 
   for (final entry in screens) {
     testWidgets('No RenderFlex overflow at 360x640 on ${entry.$1}', (tester) async {
-      await _pumpNarrowScreen(tester, entry.$2, entry.$1);
+      await _pumpScreenAtSize(tester, entry.$2, '${entry.$1} (360x640)', const Size(360, 640));
+    });
+    testWidgets('No RenderFlex overflow at 640x360 landscape on ${entry.$1}', (tester) async {
+      await _pumpScreenAtSize(tester, entry.$2, '${entry.$1} (640x360)', const Size(640, 360));
     });
   }
 

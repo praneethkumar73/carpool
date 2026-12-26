@@ -32,6 +32,16 @@ class PersistedAppState {
   final List<ManagedAccount> managedAccounts;
   final List<AppNotification> notifications;
   final PlatformConfig platformConfig;
+  // SRC-036: Additional user state persisted across restarts
+  final PublishRideDraft? publishDraft;
+  final List<ChatThread> chatThreads;
+  final Map<String, List<ChatMessage>> messagesByThread;
+  final List<RideAlert> rideAlerts;
+  final List<Review> reviews;
+  final List<EmergencyContact> emergencyContacts;
+  final bool liveLocationShared;
+  final bool pushNotificationsEnabled;
+  final bool tripOffersEnabled;
 
   const PersistedAppState({
     required this.hasCompletedOnboarding,
@@ -59,6 +69,15 @@ class PersistedAppState {
     required this.managedAccounts,
     required this.notifications,
     required this.platformConfig,
+    this.publishDraft,
+    this.chatThreads = const [],
+    this.messagesByThread = const {},
+    this.rideAlerts = const [],
+    this.reviews = const [],
+    this.emergencyContacts = const [],
+    this.liveLocationShared = true,
+    this.pushNotificationsEnabled = true,
+    this.tripOffersEnabled = false,
   });
 }
 
@@ -104,6 +123,17 @@ class SessionStateStore {
         'managedAccounts': state.managedAccounts.map(_managedToJson).toList(),
         'notifications': state.notifications.take(50).map(_notifToJson).toList(),
         'platformConfig': _configToJson(state.platformConfig),
+        if (state.publishDraft != null) 'publishDraft': _draftToJson(state.publishDraft!),
+        'chatThreads': state.chatThreads.map(_threadToJson).toList(),
+        'messagesByThread': state.messagesByThread.map(
+          (k, list) => MapEntry(k, list.map(_msgToJson).toList()),
+        ),
+        'rideAlerts': state.rideAlerts.map(_alertToJson).toList(),
+        'reviews': state.reviews.map(_reviewToJson).toList(),
+        'emergencyContacts': state.emergencyContacts.map(_contactToJson).toList(),
+        'liveLocationShared': state.liveLocationShared,
+        'pushNotificationsEnabled': state.pushNotificationsEnabled,
+        'tripOffersEnabled': state.tripOffersEnabled,
       };
 
       await prefs.setString(_fullStateKey, jsonEncode(jsonMap));
@@ -153,6 +183,17 @@ class SessionStateStore {
           platformConfig: map['platformConfig'] is Map
               ? _configFromJson(Map<String, dynamic>.from(map['platformConfig'] as Map))
               : const PlatformConfig(),
+          publishDraft: map['publishDraft'] is Map
+              ? _draftFromJson(Map<String, dynamic>.from(map['publishDraft'] as Map))
+              : null,
+          chatThreads: _listOfMaps(map['chatThreads']).map(_threadFromJson).toList(),
+          messagesByThread: _messagesMapFromJson(map['messagesByThread']),
+          rideAlerts: _listOfMaps(map['rideAlerts']).map(_alertFromJson).toList(),
+          reviews: _listOfMaps(map['reviews']).map(_reviewFromJson).toList(),
+          emergencyContacts: _listOfMaps(map['emergencyContacts']).map(_contactFromJson).toList(),
+          liveLocationShared: map['liveLocationShared'] != false,
+          pushNotificationsEnabled: map['pushNotificationsEnabled'] != false,
+          tripOffersEnabled: map['tripOffersEnabled'] == true,
         );
       }
 
@@ -373,6 +414,7 @@ class SessionStateStore {
         'pucExpiry': v.pucExpiry,
         'isDefault': v.isDefault,
         'amenities': v.amenities,
+        'disabledSeatIds': v.disabledSeatIds,
       };
 
   static Vehicle _vehicleFromJson(Map<String, dynamic> m) => Vehicle(
@@ -393,6 +435,7 @@ class SessionStateStore {
         pucExpiry: (m['pucExpiry'] ?? '').toString(),
         isDefault: m['isDefault'] == true,
         amenities: ((m['amenities'] as List?) ?? const ['AC', 'USB-C']).map((e) => e.toString()).toList(),
+        disabledSeatIds: ((m['disabledSeatIds'] as List?) ?? const []).map((e) => e.toString()).toList(),
       );
 
   static Map<String, dynamic> _locToJson(LocationPoint l) => {
@@ -491,7 +534,8 @@ class SessionStateStore {
             ? _prefsFromJson(Map<String, dynamic>.from(m['preferences'] as Map))
             : const TravelPreferences(),
         tripNote: (m['tripNote'] ?? '').toString(),
-        status: _enumByName(RideStatus.values, m['status'], RideStatus.published),
+        // SRC-039: Fail closed — unknown persisted ride status must NEVER default to published/bookable!
+        status: _enumByName(RideStatus.values, m['status'], RideStatus.draft),
         coTravelers: ((m['coTravelers'] as List?) ?? const []).map((e) => e.toString()).toList(),
         isRecurring: m['isRecurring'] == true,
         returnTripAvailable: m['returnTripAvailable'] == true,
@@ -683,6 +727,7 @@ class SessionStateStore {
         'surgeCapMultiplier': c.surgeCapMultiplier,
         'fullRefundLeadHours': c.fullRefundLeadHours,
         'partialRefundLeadHours': c.partialRefundLeadHours,
+        'maxAdvanceBookingMonths': c.maxAdvanceBookingMonths,
       };
 
   static PlatformConfig _configFromJson(Map<String, dynamic> m) => PlatformConfig(
@@ -692,5 +737,165 @@ class SessionStateStore {
         surgeCapMultiplier: (m['surgeCapMultiplier'] as num?)?.toDouble() ?? 1.5,
         fullRefundLeadHours: (m['fullRefundLeadHours'] as num?)?.toInt() ?? 24,
         partialRefundLeadHours: (m['partialRefundLeadHours'] as num?)?.toInt() ?? 4,
+        maxAdvanceBookingMonths: ((m['maxAdvanceBookingMonths'] as num?)?.toInt() ?? 3).clamp(1, 24),
+      );
+
+  static Map<String, dynamic> _draftToJson(PublishRideDraft d) => {
+        'origin': _locToJson(d.origin),
+        'destination': _locToJson(d.destination),
+        'intermediateStop': d.intermediateStop,
+        'date': d.date,
+        'departureTime': d.departureTime,
+        'isRecurring': d.isRecurring,
+        'returnTripAvailable': d.returnTripAvailable,
+        'seatsAvailable': d.seatsAvailable,
+        'pricePerSeat': d.pricePerSeat,
+        'selectedVehicleId': d.selectedVehicleId,
+        'selectedDriverId': d.selectedDriverId,
+        'preferences': _prefsToJson(d.preferences),
+        'bookingMode': d.bookingMode.name,
+        'tripNote': d.tripNote,
+        'disabledSeatIds': d.disabledSeatIds,
+      };
+
+  static PublishRideDraft _draftFromJson(Map<String, dynamic> m) => PublishRideDraft(
+        origin: m['origin'] is Map
+            ? _locFromJson(Map<String, dynamic>.from(m['origin'] as Map))
+            : const LocationPoint(
+                name: 'Bandra Kurla Complex (BKC)',
+                address: 'Bandra East, Mumbai, Maharashtra',
+                city: 'Mumbai',
+                latitude: 19.0653,
+                longitude: 72.8687,
+              ),
+        destination: m['destination'] is Map
+            ? _locFromJson(Map<String, dynamic>.from(m['destination'] as Map))
+            : const LocationPoint(
+                name: 'Hinjewadi Phase 2 IT Park',
+                address: 'Rajiv Gandhi Infotech Park, Pune, Maharashtra',
+                city: 'Pune',
+                latitude: 18.5913,
+                longitude: 73.7389,
+              ),
+        intermediateStop: (m['intermediateStop'] ?? '').toString(),
+        date: (m['date'] ?? '').toString(),
+        departureTime: (m['departureTime'] ?? '07:30 AM').toString(),
+        isRecurring: m['isRecurring'] == true,
+        returnTripAvailable: m['returnTripAvailable'] == true,
+        seatsAvailable: (m['seatsAvailable'] as num?)?.toInt() ?? 3,
+        pricePerSeat: (m['pricePerSeat'] as num?)?.toDouble() ?? 550.0,
+        selectedVehicleId: (m['selectedVehicleId'] ?? '').toString(),
+        selectedDriverId: (m['selectedDriverId'] ?? '').toString(),
+        preferences: m['preferences'] is Map
+            ? _prefsFromJson(Map<String, dynamic>.from(m['preferences'] as Map))
+            : const TravelPreferences(),
+        bookingMode: _enumByName(BookingMode.values, m['bookingMode'], BookingMode.instant),
+        tripNote: (m['tripNote'] ?? '').toString(),
+        disabledSeatIds: ((m['disabledSeatIds'] as List?) ?? const []).map((e) => e.toString()).toList(),
+      );
+
+  static Map<String, dynamic> _threadToJson(ChatThread t) => {
+        'id': t.id,
+        'participantId': t.participantId,
+        'participantName': t.participantName,
+        'participantInitials': t.participantInitials,
+        'rideSummary': t.rideSummary,
+        'lastMessage': t.lastMessage,
+        'lastTimestamp': t.lastTimestamp,
+        'unreadCount': t.unreadCount,
+      };
+
+  static ChatThread _threadFromJson(Map<String, dynamic> m) => ChatThread(
+        id: (m['id'] ?? '').toString(),
+        participantId: (m['participantId'] ?? '').toString(),
+        participantName: (m['participantName'] ?? '').toString(),
+        participantInitials: (m['participantInitials'] ?? 'RF').toString(),
+        rideSummary: (m['rideSummary'] ?? '').toString(),
+        lastMessage: (m['lastMessage'] ?? '').toString(),
+        lastTimestamp: (m['lastTimestamp'] ?? '').toString(),
+        unreadCount: (m['unreadCount'] as num?)?.toInt() ?? 0,
+      );
+
+  static Map<String, dynamic> _msgToJson(ChatMessage m) => {
+        'id': m.id,
+        'threadId': m.threadId,
+        'senderId': m.senderId,
+        'content': m.content,
+        'timestamp': m.timestamp,
+        'isFromCurrentUser': m.isFromCurrentUser,
+      };
+
+  static ChatMessage _msgFromJson(Map<String, dynamic> m) => ChatMessage(
+        id: (m['id'] ?? '').toString(),
+        threadId: (m['threadId'] ?? '').toString(),
+        senderId: (m['senderId'] ?? '').toString(),
+        content: (m['content'] ?? '').toString(),
+        timestamp: (m['timestamp'] ?? '').toString(),
+        isFromCurrentUser: m['isFromCurrentUser'] == true,
+      );
+
+  static Map<String, List<ChatMessage>> _messagesMapFromJson(dynamic raw) {
+    if (raw is! Map) return const {};
+    final out = <String, List<ChatMessage>>{};
+    raw.forEach((key, value) {
+      out[key.toString()] = _listOfMaps(value).map(_msgFromJson).toList();
+    });
+    return out;
+  }
+
+  static Map<String, dynamic> _alertToJson(RideAlert a) => {
+        'id': a.id,
+        'originCity': a.originCity,
+        'destinationCity': a.destinationCity,
+        'dateLabel': a.dateLabel,
+        'maxPrice': a.maxPrice,
+        'isActive': a.isActive,
+      };
+
+  static RideAlert _alertFromJson(Map<String, dynamic> m) => RideAlert(
+        id: (m['id'] ?? '').toString(),
+        originCity: (m['originCity'] ?? '').toString(),
+        destinationCity: (m['destinationCity'] ?? '').toString(),
+        dateLabel: (m['dateLabel'] ?? 'Flexible Dates').toString(),
+        maxPrice: (m['maxPrice'] as num?)?.toDouble() ?? 500.0,
+        isActive: m['isActive'] != false,
+      );
+
+  static Map<String, dynamic> _reviewToJson(Review r) => {
+        'id': r.id,
+        'targetUserId': r.targetUserId,
+        'reviewerName': r.reviewerName,
+        'reviewerInitials': r.reviewerInitials,
+        'rating': r.rating,
+        'dateLabel': r.dateLabel,
+        'tags': r.tags,
+        'comment': r.comment,
+        'privateNote': r.privateNote,
+      };
+
+  static Review _reviewFromJson(Map<String, dynamic> m) => Review(
+        id: (m['id'] ?? '').toString(),
+        targetUserId: (m['targetUserId'] ?? '').toString(),
+        reviewerName: (m['reviewerName'] ?? '').toString(),
+        reviewerInitials: (m['reviewerInitials'] ?? 'RF').toString(),
+        rating: (m['rating'] as num?)?.toInt() ?? 5,
+        dateLabel: (m['dateLabel'] ?? '').toString(),
+        tags: ((m['tags'] as List?) ?? const []).map((e) => e.toString()).toList(),
+        comment: (m['comment'] ?? '').toString(),
+        privateNote: m['privateNote'] as String?,
+      );
+
+  static Map<String, dynamic> _contactToJson(EmergencyContact c) => {
+        'id': c.id,
+        'name': c.name,
+        'relationship': c.relationship,
+        'phone': c.phone,
+      };
+
+  static EmergencyContact _contactFromJson(Map<String, dynamic> m) => EmergencyContact(
+        id: (m['id'] ?? '').toString(),
+        name: (m['name'] ?? '').toString(),
+        relationship: (m['relationship'] ?? 'Trusted Contact').toString(),
+        phone: (m['phone'] ?? '').toString(),
       );
 }

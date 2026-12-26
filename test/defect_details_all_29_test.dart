@@ -36,7 +36,17 @@ RideFlowController _seedBaseController({
   int seats = 4,
   bool withDriver = true,
 }) {
-  final ctrl = RideFlowController(kycOcrService: _PassingOcrService());
+  final ctrl = RideFlowController(kycOcrService: _PassingOcrService(), autoLoadSession: false);
+  ctrl.isAuthenticated = true;
+  ctrl.currentUser = const UserProfile(
+    id: 'u_dd29_pub',
+    firstName: 'Prem',
+    lastName: 'Kumar',
+    email: 'prem@rideflow.in',
+    phone: '+919876543210',
+    city: 'Hyderabad',
+    role: UserRole.publisher,
+  );
   ctrl.activeRole = UserRole.publisher;
   ctrl.createPublisherAccount(
     companyName: 'Deccan Fleet',
@@ -79,7 +89,7 @@ RideFlowController _seedBaseController({
   ctrl.updatePublishDraft((d) => d.copyWith(
         selectedVehicleId: ctrl.vehicles.first.id,
         selectedDriverId: withDriver ? 'drv_1' : '',
-        date: 'Dec 21, 2026',
+        date: 'Jan 10, 2027',
         departureTime: '09:00 AM',
         seatsAvailable: seats,
         pricePerSeat: 550,
@@ -95,7 +105,7 @@ void main() {
       expect(ride1.status, RideStatus.published);
 
       // Same vehicle, overlapping time (10:00 AM within 180 min of 09:00 AM) -> blocked
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 21, 2026', departureTime: '10:00 AM'));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 10, 2027', departureTime: '10:00 AM'));
       await expectLater(() => ctrl.publishRide(), throwsA(isA<StateError>()));
 
       // Add second approved vehicle, same driver, overlapping time -> blocked
@@ -114,13 +124,13 @@ void main() {
       ctrl.updatePublishDraft((d) => d.copyWith(
             selectedVehicleId: veh2.id,
             selectedDriverId: 'drv_1',
-            date: 'Dec 21, 2026',
+            date: 'Jan 10, 2027',
             departureTime: '10:30 AM',
           ));
       await expectLater(() => ctrl.publishRide(), throwsA(isA<StateError>()));
 
       // Non-overlapping date allows publishing second ride for same driver
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 22, 2026', departureTime: '09:00 AM'));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 11, 2027', departureTime: '09:00 AM'));
       final ride2 = await ctrl.publishRide();
 
       // Start ride1 -> ongoing
@@ -226,7 +236,7 @@ void main() {
       expect(ctrl.advanceDriverTripPhase(ride.id, DriverTripPhase.tripStarted), isFalse);
 
       // Cancelled ride cannot accept or advance
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 23, 2026'));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 12, 2027'));
       final ride2 = await ctrl.publishRide();
       ctrl.cancelRide(ride2.id, 'Test cancel');
       expect(ctrl.acceptRideAssignment(ride2.id), isFalse);
@@ -237,26 +247,26 @@ void main() {
   group('SRC-011 & SRC-012: Date, timePreference filters & chronological earliest sorting', () {
     test('honors date, timePreference, and sorts 10:00 AM before 09:00 PM', () async {
       final ctrl = _seedBaseController();
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 21, 2026', departureTime: '09:00 PM'));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 10, 2027', departureTime: '09:00 PM'));
       final pmRide = await ctrl.publishRide();
 
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 21, 2026', departureTime: '10:00 AM'));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 10, 2027', departureTime: '10:00 AM'));
       final amRide = await ctrl.publishRide();
 
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 25, 2026', departureTime: '02:00 PM'));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 14, 2027', departureTime: '02:00 PM'));
       final otherDayRide = await ctrl.publishRide();
 
       // Chronological sort: 10:00 AM precedes 09:00 PM
-      ctrl.searchQuery = const SearchQuery(date: 'Dec 21, 2026', sortOption: SortOption.earliest);
+      ctrl.searchQuery = const SearchQuery(date: 'Jan 10, 2027', sortOption: SortOption.earliest);
       final dec21 = ctrl.filteredRides;
       expect(dec21.map((r) => r.id).toList(), [amRide.id, pmRide.id]);
 
       // Time preference morning excludes 09:00 PM
-      ctrl.searchQuery = const SearchQuery(date: 'Dec 21, 2026', timePreference: TimePreference.morning);
+      ctrl.searchQuery = const SearchQuery(date: 'Jan 10, 2027', timePreference: TimePreference.morning);
       expect(ctrl.filteredRides.map((r) => r.id).toList(), [amRide.id]);
 
-      // Time preference afternoon on Dec 25 matches only otherDayRide
-      ctrl.searchQuery = const SearchQuery(date: 'Dec 25, 2026', timePreference: TimePreference.afternoon);
+      // Time preference afternoon on Jan 14 matches only otherDayRide
+      ctrl.searchQuery = const SearchQuery(date: 'Jan 14, 2027', timePreference: TimePreference.afternoon);
       expect(ctrl.filteredRides.map((r) => r.id).toList(), [otherDayRide.id]);
     });
   });
@@ -265,6 +275,7 @@ void main() {
     test('declineBooking and adminApproveManualRefund synchronize activeBooking', () async {
       final ctrl = _seedBaseController();
       final ride = await ctrl.publishRide();
+      ctrl.activeRole = UserRole.passenger;
       final bk = await ctrl.createBooking(
         rideId: ride.id,
         seatIds: ['P1'],
@@ -300,10 +311,10 @@ void main() {
       expect(ride.availableSeats, 6);
       expect(ride.seats.where((s) => s.status != SeatStatus.driver).length, 6);
 
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 22, 2026', seatsAvailable: 7));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 11, 2027', seatsAvailable: 7));
       await expectLater(() => ctrl.publishRide(), throwsA(isA<InputValidationException>()));
 
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 22, 2026', seatsAvailable: 0));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 11, 2027', seatsAvailable: 0));
       await expectLater(() => ctrl.publishRide(), throwsA(isA<InputValidationException>()));
     });
   });
@@ -331,6 +342,7 @@ void main() {
       final ctrl = _seedBaseController();
       final ride = await ctrl.publishRide();
       ctrl.cancelRide(ride.id, 'Cancelled');
+      ctrl.activeRole = UserRole.passenger;
       await expectLater(
         () => ctrl.createBooking(rideId: ride.id, seatIds: ['P1'], pickupNote: '', messageToDriver: ''),
         throwsA(isA<StateError>()),
@@ -344,10 +356,10 @@ void main() {
       ctrl.updatePublishDraft((d) => d.copyWith(date: 'NotADate', departureTime: '09:00 AM'));
       await expectLater(() => ctrl.publishRide(), throwsA(isA<InputValidationException>()));
 
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 21, 2026', departureTime: '25:99 PM'));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 10, 2027', departureTime: '25:99 PM'));
       await expectLater(() => ctrl.publishRide(), throwsA(isA<InputValidationException>()));
 
-      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Dec 21, 2026', departureTime: '09:00 AM'));
+      ctrl.updatePublishDraft((d) => d.copyWith(date: 'Jan 10, 2027', departureTime: '09:00 AM'));
       final valid = await ctrl.publishRide();
       expect(
         () => ctrl.updateRide(valid.copyWith(departureTime: 'invalid')),
@@ -361,6 +373,7 @@ void main() {
     test('updates embedded booking.ride after updateRide and cancelRide', () async {
       final ctrl = _seedBaseController();
       final ride = await ctrl.publishRide();
+      ctrl.activeRole = UserRole.passenger;
       final bk = await ctrl.createBooking(
         rideId: ride.id,
         seatIds: ['P1'],

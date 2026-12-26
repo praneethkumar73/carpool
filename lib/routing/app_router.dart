@@ -24,12 +24,31 @@ GoRouter createRideFlowRouter({
           ? controller.resolveInitialRoute()
           : '/splash');
 
+  const publicAuthPaths = <String>{
+    '/splash',
+    '/onboarding',
+    '/login',
+    '/register',
+    '/forgot-password',
+    '/otp',
+    '/phone-email-verification',
+    '/id-verification',
+    '/help',
+  };
+
   final router = GoRouter(
     initialLocation: startLoc,
+    refreshListenable: controller,
     redirect: (context, state) {
+      final path = state.uri.path;
+      // SRC-037: Protect all non-auth routes when unauthenticated
+      if (controller != null && !controller.isAuthenticated && !publicAuthPaths.contains(path)) {
+        return '/login';
+      }
+      // Passengers cannot access Publish Ride routes
       if (controller != null &&
           controller.activeRole == UserRole.passenger &&
-          state.uri.path.startsWith('/publish')) {
+          path.startsWith('/publish')) {
         return '/home';
       }
       return null;

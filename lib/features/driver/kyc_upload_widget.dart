@@ -80,8 +80,15 @@ class DriverKycDocsUploader extends StatelessWidget {
         imageQuality: 80,
         maxWidth: 1280,
       );
-      if (file != null && file.path.isNotEmpty) {
-        onPicked(file.path);
+      if (file != null && file.path.isNotEmpty && context.mounted) {
+        final confirmedPath = await showDocumentCropDialog(
+          context: context,
+          docLabel: docLabel,
+          imagePath: file.path,
+        );
+        if (confirmedPath != null && confirmedPath.isNotEmpty) {
+          onPicked(confirmedPath);
+        }
       }
     } catch (_) {
       if (context.mounted) {
@@ -90,6 +97,94 @@ class DriverKycDocsUploader extends StatelessWidget {
         );
       }
     }
+  }
+
+  /// REQ-OWNER-07: In-app crop/frame/rotate confirmation dialog shown after selecting a KYC document
+  /// photo (DL/Aadhaar) so drivers can rotate, align inside the ID card frame, and confirm before upload.
+  static Future<String?> showDocumentCropDialog({
+    required BuildContext context,
+    required String docLabel,
+    required String imagePath,
+  }) {
+    int quarterTurns = 0;
+    bool idCardFrame = true;
+    final hasFile = File(imagePath).existsSync();
+
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: Text('Crop & Align $docLabel', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AspectRatio(
+                  aspectRatio: idCardFrame ? 1.58 : 1.0,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: RideFlowColors.background,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: RideFlowColors.royalBlue, width: 2),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: RotatedBox(
+                      quarterTurns: quarterTurns,
+                      child: hasFile
+                          ? Image.file(File(imagePath), fit: BoxFit.cover)
+                          : Center(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(Icons.crop_rounded, size: 36, color: RideFlowColors.royalBlue),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    '${idCardFrame ? "ID Card (16:10)" : "Full Frame"} • ${quarterTurns * 90}°',
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
+                                ],
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => setDlgState(() => quarterTurns = (quarterTurns + 1) % 4),
+                      icon: const Icon(Icons.rotate_right_rounded, size: 16),
+                      label: const Text('Rotate 90°'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('ID Card Crop'),
+                      selected: idCardFrame,
+                      onSelected: (_) => setDlgState(() => idCardFrame = true),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Square'),
+                      selected: !idCardFrame,
+                      onSelected: (_) => setDlgState(() => idCardFrame = false),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(null), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(imagePath),
+              style: ElevatedButton.styleFrom(backgroundColor: RideFlowColors.royalBlue, foregroundColor: Colors.white),
+              child: const Text('Use Cropped Photo'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override

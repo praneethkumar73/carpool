@@ -13,6 +13,14 @@ enum LocationPermissionState {
 }
 
 class LocationService {
+  final http.Client _httpClient;
+  String? lastSearchError;
+
+  LocationService({http.Client? httpClient}) : _httpClient = httpClient ?? http.Client();
+
+  static bool isValidCoordinate(double lat, double lng) =>
+      lat.isFinite && lng.isFinite && lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0;
+
   /// Comprehensive curated Indian locations (Metros, Airports, Railway Stations, IT Parks, Expressway Exits & Tier-1/2 Cities).
   /// First 10 indices are preserved for seeded intercity rides and popular routes.
   static const List<LocationPoint> curatedIndianPlaces = [
@@ -242,10 +250,12 @@ class LocationService {
   /// 3) Merges & deduplicates with curated local Indian locations!
   Future<List<LocationPoint>> searchPlaces(String query, {double? biasLat, double? biasLng}) async {
     final trimmed = query.trim();
+    lastSearchError = null;
     final local = filterLocalInstant(trimmed, biasLat: biasLat, biasLng: biasLng);
     if (trimmed.isEmpty) return local;
 
     final remote = <LocationPoint>[];
+    String? providerErr;
 
     // 1. Photon fast prefix autocomplete biased to India + user's GPS
     try {
@@ -254,51 +264,62 @@ class LocationService {
         'limit': '8',
         'lang': 'en',
         'bbox': '68.1,6.5,97.4,35.7', // India bounding box
-        if (biasLat != null && biasLng != null) 'lat': biasLat.toStringAsFixed(5),
-        if (biasLat != null && biasLng != null) 'lon': biasLng.toStringAsFixed(5),
+        if (biasLat != null && biasLng != null && isValidCoordinate(biasLat, biasLng)) 'lat': biasLat.toStringAsFixed(5),
+        if (biasLat != null && biasLng != null && isValidCoordinate(biasLat, biasLng)) 'lon': biasLng.toStringAsFixed(5),
       };
       final uri = Uri.https('photon.komoot.io', '/api/', params);
-      final res = await http.get(uri, headers: {'User-Agent': 'RideFlowFlutter/1.0'}).timeout(const Duration(seconds: 4));
+      final res = await _httpClient.get(uri, headers: {'User-Agent': 'RideFlowFlutter/1.0'}).timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
-        final json = jsonDecode(res.body) as Map<String, dynamic>;
-        final features = (json['features'] as List<dynamic>? ?? []);
-        for (final raw in features) {
-          final f = raw as Map<String, dynamic>;
-          final props = (f['properties'] as Map<String, dynamic>? ?? {});
-          final country = (props['country'] ?? '').toString().toLowerCase();
-          final countryCode = (props['countrycode'] ?? '').toString().toLowerCase();
-          if (countryCode.isNotEmpty && countryCode != 'in' && !country.contains('india')) {
-            continue;
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map<String, dynamic>) {
+          final features = (decoded['features'] as List<dynamic>? ?? []);
+          for (final raw in features) {
+            if (raw is! Map) continue;
+            final f = Map<String, dynamic>.from(raw);
+            final props = f['properties'] is Map ? Map<String, dynamic>.from(f['properties'] as Map) : const <String, dynamic>{};
+            final country = (props['country'] ?? '').toString().toLowerCase();
+            final countryCode = (props['countrycode'] ?? '').toString().toLowerCase();
+            if (countryCode.isNotEmpty && countryCode != 'in' && !country.contains('india')) {
+              continue;
+            }
+            final geom = f['geometry'] is Map ? Map<String, dynamic>.from(f['geometry'] as Map) : const <String, dynamic>{};
+            final coords = (geom['coordinates'] as List<dynamic>? ?? []);
+            if (coords.length < 2 || coords[0] is! num || coords[1] is! num) continue;
+            final lng = (coords[0] as num).toDouble();
+            final lat = (coords[1] as num).toDouble();
+            if (!isValidCoordinate(lat, lng)) continue;
+
+            final name = (props['name'] ?? props['street'] ?? props['city'] ?? '').toString().trim();
+            if (name.isEmpty) continue;
+            final city = (props['city'] ?? props['county'] ?? props['district'] ?? props['state'] ?? name).toString().trim();
+            final state = (props['state'] ?? '').toString().trim();
+            final locality = (props['district'] ?? props['locality'] ?? props['street'] ?? '').toString().trim();
+            final addrParts = [
+              if (locality.isNotEmpty && locality != name) locality,
+              if (city.isNotEmpty && city != name) city,
+              if (state.isNotEmpty) state,
+              'India',
+            ];
+
+            remote.add(
+              LocationPoint(
+                name: name,
+                address: addrParts.join(', '),
+                city: city,
+                latitude: lat,
+                longitude: lng,
+              ),
+            );
           }
-          final geom = (f['geometry'] as Map<String, dynamic>? ?? {});
-          final coords = (geom['coordinates'] as List<dynamic>? ?? []);
-          if (coords.length < 2) continue;
-          final lng = (coords[0] as num).toDouble();
-          final lat = (coords[1] as num).toDouble();
-
-          final name = (props['name'] ?? props['street'] ?? props['city'] ?? trimmed).toString();
-          final city = (props['city'] ?? props['county'] ?? props['district'] ?? props['state'] ?? name).toString();
-          final state = (props['state'] ?? '').toString();
-          final locality = (props['district'] ?? props['locality'] ?? props['street'] ?? '').toString();
-          final addrParts = [
-            if (locality.isNotEmpty && locality != name) locality,
-            if (city.isNotEmpty && city != name) city,
-            if (state.isNotEmpty) state,
-            'India',
-          ];
-
-          remote.add(
-            LocationPoint(
-              name: name,
-              address: addrParts.join(', '),
-              city: city,
-              latitude: lat,
-              longitude: lng,
-            ),
-          );
+        } else {
+          providerErr = 'Location provider returned an unexpected response.';
         }
+      } else {
+        providerErr = 'Location lookup failed (HTTP ${res.statusCode}).';
       }
-    } catch (_) {}
+    } catch (_) {
+      providerErr = 'Unable to reach location provider.';
+    }
 
     // 2. Fallback to Nominatim India if Photon returned fewer than 3 hits
     if (remote.length < 3) {
@@ -306,33 +327,48 @@ class LocationService {
         final uri = Uri.parse(
           'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(trimmed)}&format=json&limit=6&addressdetails=1&countrycodes=in',
         );
-        final res = await http.get(uri, headers: {'User-Agent': 'RideFlowFlutter/1.0'}).timeout(const Duration(seconds: 4));
+        final res = await _httpClient.get(uri, headers: {'User-Agent': 'RideFlowFlutter/1.0'}).timeout(const Duration(seconds: 4));
         if (res.statusCode == 200) {
-          final List<dynamic> data = jsonDecode(res.body) as List<dynamic>;
-          for (final item in data) {
-            final map = item as Map<String, dynamic>;
-            final display = (map['display_name'] ?? trimmed).toString();
-            final parts = display.split(',').map((e) => e.trim()).toList();
-            final addr = map['address'] as Map<String, dynamic>?;
-            final city = (addr?['city'] ?? addr?['town'] ?? addr?['state_district'] ?? parts.first).toString();
-            remote.add(
-              LocationPoint(
-                name: parts.first,
-                address: display,
-                city: city,
-                latitude: double.tryParse(map['lat'].toString()) ?? 19.0760,
-                longitude: double.tryParse(map['lon'].toString()) ?? 72.8777,
-              ),
-            );
+          final decoded = jsonDecode(res.body);
+          if (decoded is List<dynamic>) {
+            for (final item in decoded) {
+              if (item is! Map) continue;
+              final map = Map<String, dynamic>.from(item);
+              final lat = double.tryParse((map['lat'] ?? '').toString());
+              final lng = double.tryParse((map['lon'] ?? '').toString());
+              if (lat == null || lng == null || !isValidCoordinate(lat, lng)) continue;
+              final display = (map['display_name'] ?? '').toString().trim();
+              if (display.isEmpty) continue;
+              final parts = display.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+              if (parts.isEmpty) continue;
+              final addr = map['address'] is Map ? Map<String, dynamic>.from(map['address'] as Map) : null;
+              final city = (addr?['city'] ?? addr?['town'] ?? addr?['state_district'] ?? parts.first).toString().trim();
+              remote.add(
+                LocationPoint(
+                  name: parts.first,
+                  address: display,
+                  city: city.isNotEmpty ? city : parts.first,
+                  latitude: lat,
+                  longitude: lng,
+                ),
+              );
+            }
+          } else {
+            providerErr ??= 'Location provider returned an unexpected response.';
           }
+        } else {
+          providerErr ??= 'Location lookup failed (HTTP ${res.statusCode}).';
         }
-      } catch (_) {}
+      } catch (_) {
+        providerErr ??= 'Unable to reach location provider.';
+      }
     }
 
-    // 3. Merge & deduplicate local + remote hits
+    // 3. Merge & deduplicate valid local + remote hits (SRC-043: NEVER fabricate coordinates on failure!)
     final merged = <LocationPoint>[];
     final seen = <String>{};
     for (final p in [...local, ...remote]) {
+      if (!isValidCoordinate(p.latitude, p.longitude)) continue;
       final key = '${p.name.toLowerCase()}|${p.city.toLowerCase()}';
       if (seen.add(key)) {
         merged.add(p);
@@ -340,15 +376,8 @@ class LocationService {
     }
 
     if (merged.isEmpty) {
-      return [
-        LocationPoint(
-          name: trimmed,
-          address: '$trimmed, India',
-          city: trimmed,
-          latitude: biasLat ?? 19.0760,
-          longitude: biasLng ?? 72.8777,
-        ),
-      ];
+      lastSearchError = providerErr ?? 'No matching Indian locations found for "$trimmed".';
+      return const [];
     }
 
     if (biasLat != null && biasLng != null) {

@@ -12,10 +12,15 @@ class RfdbAuthResult {
   final bool ok;
   final String? userId;
   final UserRole? role;
+  final String? firstName;
+  final String? lastName;
   final String? fullName;
   final String? email;
   final String? phone;
   final String? city;
+  final String? bio;
+  final String? photoUrl;
+  final TravelPreferences? preferences;
   final bool emailVerified;
   final bool phoneVerified;
   final String? error;
@@ -24,10 +29,15 @@ class RfdbAuthResult {
     required this.ok,
     this.userId,
     this.role,
+    this.firstName,
+    this.lastName,
     this.fullName,
     this.email,
     this.phone,
     this.city,
+    this.bio,
+    this.photoUrl,
+    this.preferences,
     this.emailVerified = false,
     this.phoneVerified = false,
     this.error,
@@ -389,10 +399,15 @@ class RfdbBackendService {
       ok: true,
       userId: found['userId'] as String?,
       role: matchedRole,
+      firstName: found['firstName'] as String?,
+      lastName: found['lastName'] as String?,
       fullName: found['fullName'] as String?,
       email: foundEmail.isNotEmpty ? foundEmail : (isEmail ? normalizedEmail : null),
       phone: found['phone'] as String?,
       city: found['city'] as String?,
+      bio: found['bio'] as String?,
+      photoUrl: found['photoUrl'] as String?,
+      preferences: _prefsFromDynamic(found['preferences']),
       emailVerified: foundIsDefaultAdmin || found['emailVerified'] == true,
       phoneVerified: foundIsDefaultAdmin || found['phoneVerified'] == true,
     );
@@ -437,10 +452,15 @@ class RfdbBackendService {
         ok: true,
         userId: local?['userId'] as String?,
         role: roleName != null ? UserRole.values.where((r) => r.name == roleName).firstOrNull : null,
+        firstName: local?['firstName'] as String?,
+        lastName: local?['lastName'] as String?,
         fullName: local?['fullName'] as String?,
         email: normalizedEmail.isNotEmpty ? normalizedEmail : null,
         phone: (local?['phone'] as String?) ?? (canonicalPhone.isNotEmpty ? canonicalPhone : null),
         city: local?['city'] as String?,
+        bio: local?['bio'] as String?,
+        photoUrl: local?['photoUrl'] as String?,
+        preferences: _prefsFromDynamic(local?['preferences']),
         emailVerified: isDefaultAdmin || local?['emailVerified'] == true,
         phoneVerified: isDefaultAdmin || local?['phoneVerified'] == true,
       );
@@ -483,10 +503,15 @@ class RfdbBackendService {
         ok: true,
         userId: found['userId'] as String?,
         role: matchedRole,
+        firstName: found['firstName'] as String?,
+        lastName: found['lastName'] as String?,
         fullName: found['fullName'] as String?,
         email: foundEmail,
         phone: found['phone'] as String?,
         city: found['city'] as String?,
+        bio: found['bio'] as String?,
+        photoUrl: found['photoUrl'] as String?,
+        preferences: _prefsFromDynamic(found['preferences']),
         emailVerified: isDefaultAdmin || found['emailVerified'] == true,
         phoneVerified: isDefaultAdmin || found['phoneVerified'] == true,
       );
@@ -618,14 +643,56 @@ class RfdbBackendService {
     return const RfdbPasswordChangeResult(ok: true);
   }
 
+  static Map<String, dynamic> _prefsToMap(TravelPreferences p) => {
+        'chatty': p.chatty,
+        'music': p.music,
+        'smokingAllowed': p.smokingAllowed,
+        'petsAllowed': p.petsAllowed,
+        'luggageFriendly': p.luggageFriendly,
+      };
+
+  static TravelPreferences? _prefsFromDynamic(dynamic raw) {
+    if (raw is! Map) return null;
+    final m = Map<String, dynamic>.from(raw);
+    return TravelPreferences(
+      chatty: m['chatty'] != false,
+      music: m['music'] != false,
+      smokingAllowed: m['smokingAllowed'] == true,
+      petsAllowed: m['petsAllowed'] != false,
+      luggageFriendly: m['luggageFriendly'] != false,
+    );
+  }
+
   /// Upserts a user profile into `users` inside `rideflow.rfdb`, enforcing no duplicate
   /// email or phone belonging to another user account.
+  /// SRC-038: Also persists full profile fields (firstName, lastName, bio, photoUrl, preferences)
+  /// into `_localUsers` in offline mode so logout + re-login restores profile edits accurately.
   Future<void> syncUserProfile(UserProfile user) async {
     final client = _client;
     if (user.id.isEmpty) return;
 
     final normalizedEmail = Validators.normalizeEmail(user.email);
     final canonicalPhone = Validators.normalizeIndianMobile(user.phone) ?? user.phone.trim();
+
+    Map<String, dynamic> buildRecord(Map<String, dynamic>? existing) => <String, dynamic>{
+          if (existing != null) ...existing,
+          'userId': user.id,
+          'firstName': user.firstName.trim(),
+          'lastName': user.lastName.trim(),
+          'fullName': user.fullName.trim(),
+          'phone': canonicalPhone,
+          'email': normalizedEmail,
+          'role': user.role.name,
+          'city': user.city.trim(),
+          'bio': user.bio.trim(),
+          'photoUrl': user.photoUrl,
+          'preferences': _prefsToMap(user.preferences),
+          'emailVerified': user.verification.emailVerified,
+          'phoneVerified': user.verification.phoneVerified,
+          'isActive': user.isActive,
+          'rating': user.rating,
+          'createdAt': existing?['createdAt'] ?? DateTime.now().toUtc().toIso8601String(),
+        };
 
     if (client == null) {
       _assertNoDuplicateUser(
@@ -634,6 +701,13 @@ class RfdbBackendService {
         canonicalPhone: canonicalPhone,
         excludeUserId: user.id,
       );
+      final localIdx = _localUsers.indexWhere((u) => u['userId'] == user.id);
+      final updatedRecord = buildRecord(localIdx >= 0 ? _localUsers[localIdx] : null);
+      if (localIdx >= 0) {
+        _localUsers[localIdx] = updatedRecord;
+      } else {
+        _localUsers.insert(0, updatedRecord);
+      }
       return;
     }
 
@@ -647,20 +721,13 @@ class RfdbBackendService {
           excludeUserId: user.id,
         );
         final existing = db.users.where((u) => u['userId'] == user.id).firstOrNull;
-        final record = <String, dynamic>{
-          if (existing != null) ...existing,
-          'userId': user.id,
-          'fullName': user.fullName.trim(),
-          'phone': canonicalPhone,
-          'email': normalizedEmail,
-          'role': user.role.name,
-          'city': user.city.trim(),
-          'emailVerified': user.verification.emailVerified,
-          'phoneVerified': user.verification.phoneVerified,
-          'isActive': user.isActive,
-          'rating': user.rating,
-          'createdAt': existing?['createdAt'] ?? DateTime.now().toUtc().toIso8601String(),
-        };
+        final record = buildRecord(existing);
+        final localIdx = _localUsers.indexWhere((u) => u['userId'] == user.id);
+        if (localIdx >= 0) {
+          _localUsers[localIdx] = record;
+        } else {
+          _localUsers.insert(0, record);
+        }
         return db.copyWith(users: RfdbDatabase.upsertById(db.users, 'userId', record));
       },
       forceRefreshBeforeWrite: true,

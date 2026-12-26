@@ -39,6 +39,7 @@ void main() {
             seatsAvailable: 4,
           ));
       final ride = await ctrl1.publishRide();
+      await ctrl1.switchRole(UserRole.passenger);
       final booking = await ctrl1.createBooking(
         rideId: ride.id,
         seatIds: ['P1'],
@@ -46,6 +47,7 @@ void main() {
         messageToDriver: 'At gate 2',
       );
       await ctrl1.processPayment(bookingId: booking.id);
+      await ctrl1.switchRole(UserRole.publisher);
       ctrl1.recordRoute('/driver-dashboard');
 
       // App goes to background (switching to another app) -> flush immediately
